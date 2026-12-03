@@ -727,7 +727,9 @@ const pace = <C extends Domain.Command.Any>(
           [...rows].map(([key, row]) => {
             const resolved = edit.resolve(inputOf(row), Option.some(key));
 
-            return Effect.exit(send(connection, command, edit, resolved, `${transaction.id}:${key}`));
+            return Effect.exit(
+              send(connection, command, edit, resolved, `${transaction.id}:${key}`),
+            );
           }),
           { concurrency: "unbounded" },
         ).pipe(Effect.flatMap((exits) => Effect.all(exits))),

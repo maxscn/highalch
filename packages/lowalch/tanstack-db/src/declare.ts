@@ -330,8 +330,7 @@ export const updates = <
 export const deletes = <C extends Domain.Command.Any, const O extends Addressing<C> = {}>(
   command: C,
   options?: O & Addressing<C>,
-): Keyed<C, "deletes", Has<O, "key">> =>
-  new Keyed(command, "deletes", addressing(options ?? {}));
+): Keyed<C, "deletes", Has<O, "key">> => new Keyed(command, "deletes", addressing(options ?? {}));
 
 /** A custom edit: `change` changes a draft of the row (typed from the collection's row). */
 export const edits = <
@@ -342,8 +341,7 @@ export const edits = <
   command: C,
   options: O &
     Addressing<C> & { readonly change: (draft: Draft<P>, input: CommandInput<C>) => void },
-): Edits<C, P, Has<O, "key">> =>
-  new Edits(command, options.change, addressing(options));
+): Edits<C, P, Has<O, "key">> => new Edits(command, options.change, addressing(options));
 
 /**
  * An entity command with no optimistic change that needs `key` (a bare command in `commands`
@@ -456,10 +454,12 @@ type Checks<R extends Rows.Any, Queries> = {
  * The input of an `inserts` call: the command's input, whose field named like the row key (if it
  * has one) may be left out, to be filled with the created key.
  */
-export type InsertInput<C extends Domain.Command.Any, KeyField extends string> =
-  KeyField extends keyof CommandInput<C>
-    ? Omit<CommandInput<C>, KeyField> & { readonly [K in KeyField]?: CommandInput<C>[K] }
-    : CommandInput<C>;
+export type InsertInput<
+  C extends Domain.Command.Any,
+  KeyField extends string,
+> = KeyField extends keyof CommandInput<C>
+  ? Omit<CommandInput<C>, KeyField> & { readonly [K in KeyField]?: CommandInput<C>[K] }
+  : CommandInput<C>;
 
 /** A declared entity: one subset accessor per query, one command per command. */
 export type Collection<R extends Rows.Any, Queries, Commands> = {

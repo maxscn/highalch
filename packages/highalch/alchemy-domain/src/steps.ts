@@ -36,29 +36,24 @@ export const given = <A extends Aggregate.Any>(
 };
 
 /**
- * Another client writes: a Domain command sent to an aggregate outside the story's clients, as
- * alchemy's `Story.when(ref, command)`. It must be accepted; then the world settles.
+ * Another client writes: a Domain command sent outside the story's clients, as alchemy's
+ * `Story.when(command)`; its input names the instance it addresses (the aggregate's `keyOf`). It
+ * must be accepted; then the world settles.
  */
-export const remote = <A extends Aggregate.Any>(
-  ref: Aggregate.Ref<A>,
-  command: Aggregate.CommandOf<A> & Tagged,
-): Step => {
-  const sent: Tagged = command;
-
-  return step(`remote ${ref.aggregate}/${String(ref.id)}: ${sent._tag}`, async (world) => {
-    const failed = await domainOf(world).send(ref, sent, `story-remote:${world.next()}`);
+export const remote = (command: Tagged): Step =>
+  step(`remote ${command._tag}`, async (world) => {
+    const failed = await domainOf(world).send(command, `story-remote:${world.next()}`);
 
     if (Option.isSome(failed))
-      throw new Mismatch(`the remote ${sent._tag} failed: ${failed.value}`);
+      throw new Mismatch(`the remote ${command._tag} failed: ${failed.value}`);
 
     await world.settle();
   });
-};
 
 /**
  * Alchemy's own story steps, run on the story's host (`Alchemy.from(Story.given(…))`):
- * `Story.given(ref, ...events)` seeds history (as `given`) and `Story.when(ref, command)` is
- * another client's write (as `remote`). Other
+ * `Story.given(ref, ...events)` seeds history (as `given`) and `Story.when(command)` is another
+ * client's write (as `remote`). Other
  * alchemy steps assert server decisions only: run them with alchemy's `Story.make`.
  */
 export const from = (theirs: AlchemyStep): Step => {
@@ -69,21 +64,17 @@ export const from = (theirs: AlchemyStep): Step => {
     });
 
   if (Predicate.isTagged(theirs, "When") && "command" in theirs)
-    return step(
-      `remote ${theirs.ref.aggregate}/${String(theirs.ref.id)}: ${theirs.command._tag}`,
-      async (world) => {
-        const failed = await domainOf(world).send(
-          theirs.ref,
-          theirs.command,
-          theirs.commandId ?? `story-remote:${world.next()}`,
-        );
+    return step(`remote ${theirs.command._tag}`, async (world) => {
+      const failed = await domainOf(world).send(
+        theirs.command,
+        theirs.commandId ?? `story-remote:${world.next()}`,
+      );
 
-        if (Option.isSome(failed))
-          throw new Mismatch(`the remote ${theirs.command._tag} failed: ${failed.value}`);
+      if (Option.isSome(failed))
+        throw new Mismatch(`the remote ${theirs.command._tag} failed: ${failed.value}`);
 
-        await world.settle();
-      },
-    );
+      await world.settle();
+    });
 
   throw new Error(
     `Alchemy.from(${theirs._tag}): only Story.given and Story.when run on a HighAlch story`,

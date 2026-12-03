@@ -3,7 +3,6 @@ import { Alchemy } from "@highalch/alchemy-domain";
 import { Screen } from "@highalch/screen";
 import { Takumi } from "@highalch/takumi";
 import {
-  address,
   NoteAggregate,
   NoteCreated,
   NotesApi,
@@ -41,9 +40,7 @@ export const bob: Note = {
 
 /** History: these notes exist before the story starts. */
 export const exist = (...seeded: ReadonlyArray<Note>) =>
-  seeded.map((note) =>
-    Alchemy.given(NoteAggregate.ref(note.NoteId), new NoteCreated({ note })),
-  );
+  seeded.map((note) => Alchemy.given(NoteAggregate.ref(note.NoteId), new NoteCreated({ note })));
 
 /** The account's whole list, as the views read it. */
 export const list = notes.list({ account: "acc-1" });

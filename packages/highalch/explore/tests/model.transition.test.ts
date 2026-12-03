@@ -102,7 +102,7 @@ const happen = (event: (typeof happeningEvents)[number], index: number): Story.S
     return Db.when(notes.rename, { NoteId: "n1", title: `local ${index}` });
 
   if (event.type === "REMOTE")
-    return Alchemy.remote(n1, new RenameNote({ NoteId: "n1", title: `remote ${index}` }));
+    return Alchemy.remote(new RenameNote({ NoteId: "n1", title: `remote ${index}` }));
 
   if (event.type === "DROP") return Story.drop();
 

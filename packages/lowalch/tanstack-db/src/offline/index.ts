@@ -359,9 +359,7 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
         inputOf(Option.getOrThrow(declaredAs(stored.name)).command),
       )(stored.input);
 
-      transaction.mutate(() =>
-        declared.edit.apply(subsets, { key: stored.key, input }),
-      );
+      transaction.mutate(() => declared.edit.apply(subsets, { key: stored.key, input }));
     } catch {
       // A row the subset no longer has: the call is sent all the same.
       transaction.rollback();

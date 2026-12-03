@@ -26,10 +26,7 @@ const story = Story.make(Alchemy.memory({ api: NotesApi, layer: notebook, servic
 
 const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", pinned: false };
 
-const exists = Alchemy.given(
-  NoteAggregate.ref(ada.NoteId),
-  new NoteCreated({ note: ada }),
-);
+const exists = Alchemy.given(NoteAggregate.ref(ada.NoteId), new NoteCreated({ note: ada }));
 
 const one = notes.get({ NoteId: "n1" });
 

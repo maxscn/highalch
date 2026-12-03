@@ -179,9 +179,7 @@ describe("f(subsets, load)", () => {
     try {
       // The query answered from the store as it was; these writes land after the snapshot cursor.
       await until(() => server.store.asked.includes("Notes"), "query asked");
-      await server.send((client) =>
-        client.RenameNote({ NoteId: "n1", title: "Ada 2" }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: "n1", title: "Ada 2" }));
       await server.send((client) => client.DeleteNote({ NoteId: "n2" }));
       await server.send((client) =>
         client.CreateNote({ NoteId: "n3", account: "acc-1", BookId: "b1", title: "Cyd" }),
@@ -244,14 +242,11 @@ describe("f(subsets, load)", () => {
     });
     cleanup.push(async () => subscription.unsubscribe());
 
-    await server.send((client) =>
-      client.RenameNote({ NoteId: ada.NoteId, title: "Ada 2" }),
-    );
-    await server.send((client) =>
-      client.DeleteNote({ NoteId: bob.NoteId }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title: "Ada 2" }));
+    await server.send((client) => client.DeleteNote({ NoteId: bob.NoteId }));
     const receipt = await server.send((client) =>
-      client.CreateNote({ NoteId: cyd.NoteId,
+      client.CreateNote({
+        NoteId: cyd.NoteId,
         account: ada.account,
         BookId: cyd.BookId,
         title: cyd.title,
@@ -280,9 +275,7 @@ describe("f(ready subsets, feed change)", () => {
     const { list, one, book } = subsets(db);
 
     await ready(list, one, book);
-    await server.send((client) =>
-      client.RenameNote({ NoteId: "n1", title: "Ada 2" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: "n1", title: "Ada 2" }));
     await until(() => one.get("n1")?.title === "Ada 2", "rename");
 
     expect(titles(list)).toEqual(["n1:Ada 2", "n2:Bob"]);
@@ -316,9 +309,7 @@ describe("f(ready subsets, feed change)", () => {
     await until(() => book.has("n3") && later.has("n3") && list.has("n3"), "n3 everywhere");
 
     // A rule that stops holding takes the row out of that subset only.
-    await server.send((client) =>
-      client.MoveNote({ NoteId: "n1", BookId: "b2" }),
-    );
+    await server.send((client) => client.MoveNote({ NoteId: "n1", BookId: "b2" }));
     await until(() => !book.has("n1"), "moved out of b1");
 
     expect(list.get("n1")?.BookId).toBe("b2");
@@ -384,9 +375,7 @@ describe("f(ready subsets, feed change)", () => {
     expect(titles(mine)).toEqual(["e1:Eve", "n1:Ada"]);
 
     await notes.rename.with({ client: first })({ NoteId: "n1", title: "Mine" }).when("settled");
-    await server.send((client) =>
-      client.RenameNote({ NoteId: "e1", title: "Theirs" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: "e1", title: "Theirs" }));
     await until(() => theirs.get("e1")?.title === "Theirs", "acc-2 feed");
     await tick(30);
 
@@ -521,9 +510,7 @@ it("f(two cursor pages, deletion) → both pages re-ask with their own cursor an
   expect(titles(next)).toEqual(["n2:Bob", "n3:Cyd"]);
   expect(countAsked(server).NotesByCursor).toBe(2);
 
-  await server.send((client) =>
-    client.DeleteNote({ NoteId: ada.NoteId }),
-  );
+  await server.send((client) => client.DeleteNote({ NoteId: ada.NoteId }));
   await until(() => !first.has(ada.NoteId), "cursor page patched");
   await server.indexed((stored) => !stored.has(ada.NoteId));
   clock.advance();
@@ -603,9 +590,7 @@ describe("f(query-decided page, a lagging answer)", () => {
     const seen = history(page, ada.NoteId, (row) => row.title);
 
     lagging = true;
-    await server.send((client) =>
-      client.DeleteNote({ NoteId: ada.NoteId }),
-    );
+    await server.send((client) => client.DeleteNote({ NoteId: ada.NoteId }));
     await until(() => heldSeq > 0, "delete held");
     // The later frame can advance peek while the live delivery is blocked on the delete.
     await seed(server, cyd);
@@ -642,9 +627,7 @@ describe("f(query-decided page, a lagging answer)", () => {
     const page = observe(db, notes.page(input), cleanup);
     await ready(page);
 
-    await server.send((client) =>
-      client.RenameNote({ NoteId: ada.NoteId, title: "Abel" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title: "Abel" }));
     await until(() => page.get(ada.NoteId)?.title === "Abel", "feed rename");
     await server.indexed((stored) => stored.get(ada.NoteId)?.title === "Abel");
     const stored = server.store.notes.get(ada.NoteId);
@@ -676,9 +659,7 @@ describe("f(query-decided page, a lagging answer)", () => {
       const release = server.hold();
       await Effect.runPromise(clock.adjust(10));
       await until(() => countAsked(server).NotesByTitle === index + 2, "earlier answer held");
-      await server.send((client) =>
-        client.RenameNote({ NoteId: ada.NoteId, title }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title }));
       await until(() => page.get(ada.NoteId)?.title === title, "later rename delivered");
       await server.indexed((stored) => stored.get(ada.NoteId)?.title === title);
       release();
@@ -751,9 +732,7 @@ describe("f(query-decided page, a lagging answer)", () => {
       lagging = true;
 
       if (action === "delete")
-        await server.send((client) =>
-          client.DeleteNote({ NoteId: ada.NoteId }),
-        );
+        await server.send((client) => client.DeleteNote({ NoteId: ada.NoteId }));
       else {
         for (let index = 1; index <= count; index += 1)
           await server.send((client) =>
@@ -817,9 +796,7 @@ describe("f(query-decided page, a lagging answer)", () => {
     await Effect.runPromise(clock.adjust(10));
     await until(() => countAsked(server).NotesByTitle === 2, "answer with Aaron and Ada held");
 
-    await server.send((client) =>
-      client.DeleteNote({ NoteId: aaron.NoteId }),
-    );
+    await server.send((client) => client.DeleteNote({ NoteId: aaron.NoteId }));
     await until(() => !list.has(aaron.NoteId), "removal delivered");
     await server.indexed((stored) => !stored.has(aaron.NoteId));
     release();
@@ -851,9 +828,7 @@ describe("f(query-decided page, a lagging answer)", () => {
       await until(() => countAsked(server).NotesByTitle === attempt + 1, "held stale answer");
       const title = `Ada ${attempt}`;
 
-      await server.send((client) =>
-        client.RenameNote({ NoteId: ada.NoteId, title }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title }));
       await until(() => page.get(ada.NoteId)?.title === title, "later rename delivered");
       await server.indexed((stored) => stored.get(ada.NoteId)?.title === title);
       release();
@@ -958,9 +933,7 @@ describe("f(offset/limit page, feed change)", () => {
     expect(titles(page)).toEqual(["n1:Ada", "n2:Bob"]);
     const asked = countAsked(server).NotesByTitle;
 
-    await server.send((client) =>
-      client.DeleteNote({ NoteId: ada.NoteId }),
-    );
+    await server.send((client) => client.DeleteNote({ NoteId: ada.NoteId }));
     await until(() => !page.has(ada.NoteId), "row removed");
     await server.indexed((stored) => !stored.has(ada.NoteId));
 
@@ -994,9 +967,7 @@ describe("f(offset/limit page, feed change)", () => {
     await ready(page);
     const asked = countAsked(server).NotesByTitle;
 
-    await server.send((client) =>
-      client.RenameNote({ NoteId: ada.NoteId, title: "Zed" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title: "Zed" }));
     await until(() => page.get(ada.NoteId)?.title === "Zed", "renamed in place");
     await server.indexed((stored) => stored.get(ada.NoteId)?.title === "Zed");
 
@@ -1042,9 +1013,7 @@ describe("f(offset/limit page, feed change)", () => {
     await ready(page);
 
     for (const title of ["Ada 2", "Ada 3", "Zed"]) {
-      await server.send((client) =>
-        client.RenameNote({ NoteId: ada.NoteId, title }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title }));
       await until(() => page.get(ada.NoteId)?.title === title, title);
     }
 
@@ -1073,9 +1042,7 @@ describe("f(offset/limit page, feed change)", () => {
 
     await until(() => countAsked(server).NotesByTitle === 1, "first answer held");
 
-    await server.send((client) =>
-      client.RenameNote({ NoteId: ada.NoteId, title: "Zed" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title: "Zed" }));
     await until(() => witness.get(ada.NoteId)?.title === "Zed", "feed delivered during load");
     await server.indexed((stored) => stored.get(ada.NoteId)?.title === "Zed");
 
@@ -1187,9 +1154,7 @@ describe("f(offset/limit page, feed change)", () => {
     cleanup.push(async () => subscription.unsubscribe());
 
     const rename = async (title: string) => {
-      await server.send((client) =>
-        client.RenameNote({ NoteId: ada.NoteId, title }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title }));
       await until(() => page.get(ada.NoteId)?.title === title, title);
       await server.indexed((stored) => stored.get(ada.NoteId)?.title === title);
     };
@@ -1227,9 +1192,7 @@ describe("f(offset/limit page, feed change)", () => {
     await ready(page);
 
     const rename = async (title: string) => {
-      await server.send((client) =>
-        client.RenameNote({ NoteId: ada.NoteId, title }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title }));
       await until(() => page.get(ada.NoteId)?.title === title, title);
       await server.indexed((stored) => stored.get(ada.NoteId)?.title === title);
     };
@@ -1293,9 +1256,7 @@ describe("f(offset/limit page, feed change)", () => {
     clock.advance();
     await until(() => readingCursor, "reload waiting to read cursor");
 
-    await server.send((client) =>
-      client.RenameNote({ NoteId: ada.NoteId, title: "Zed" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title: "Zed" }));
     await until(() => page.get(ada.NoteId)?.title === "Zed", "rename before cursor read");
     await server.indexed((stored) => stored.get(ada.NoteId)?.title === "Zed");
     clock.advance();
@@ -1330,9 +1291,7 @@ describe("f(offset/limit page, feed change)", () => {
     await ready(page, snapshot, witness);
     expect(titles(page)).toEqual(["n2:Bob", "n3:Cyd"]);
 
-    await server.send((client) =>
-      client.DeleteNote({ NoteId: ada.NoteId }),
-    );
+    await server.send((client) => client.DeleteNote({ NoteId: ada.NoteId }));
     await until(() => !witness.has(ada.NoteId), "earlier removal delivered");
     await server.indexed((stored) => !stored.has(ada.NoteId));
     expect(titles(page)).toEqual(["n2:Bob", "n3:Cyd"]);
@@ -1750,7 +1709,9 @@ describe("f(addressed instances, input-only command)", () => {
     const server = await open();
 
     await seed(server, ada);
-    await server.send((client) => client.CreateBook({ BookId: "k1", account: "acc-1", name: "Poems" }));
+    await server.send((client) =>
+      client.CreateBook({ BookId: "k1", account: "acc-1", name: "Poems" }),
+    );
     await until(() => server.store.books.has("k1"), "book indexed");
 
     const db = account(server, "acc-1", cleanup);
@@ -1979,7 +1940,9 @@ describe("f(one feed, two entities)", () => {
     const server = await open();
 
     await seed(server, ada);
-    await server.send((client) => client.CreateBook({ BookId: "k1", account: "acc-1", name: "Poems" }));
+    await server.send((client) =>
+      client.CreateBook({ BookId: "k1", account: "acc-1", name: "Poems" }),
+    );
 
     const db = account(server, "acc-1", cleanup);
     const { list, one, book } = subsets(db);
@@ -1990,9 +1953,7 @@ describe("f(one feed, two entities)", () => {
     expect(server.wire.counts.open).toBe(1);
 
     await server.send((client) => client.RenameBook({ BookId: "k1", name: "Prose" }));
-    await server.send((client) =>
-      client.RenameNote({ NoteId: "n1", title: "Ada 2" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: "n1", title: "Ada 2" }));
     await until(
       () => shelf.get("k1")?.name === "Prose" && one.get("n1")?.title === "Ada 2",
       "both entities",
@@ -2027,7 +1988,9 @@ describe("f(one feed, two entities)", () => {
     await ready(one);
 
     // An entry of an entity nobody in this client reads yet passes by.
-    await server.send((client) => client.CreateBook({ BookId: "k1", account: "acc-1", name: "Poems" }));
+    await server.send((client) =>
+      client.CreateBook({ BookId: "k1", account: "acc-1", name: "Poems" }),
+    );
     await until(() => server.store.books.has("k1"), "book indexed");
     await tick();
 
@@ -2061,9 +2024,7 @@ describe("f(one feed, two entities)", () => {
     server.wire.repeat(true);
 
     for (const title of ["Ada 2", "Ada 3", "Ada 4"])
-      await server.send((client) =>
-        client.RenameNote({ NoteId: "n1", title }),
-      );
+      await server.send((client) => client.RenameNote({ NoteId: "n1", title }));
 
     await until(() => one.get("n1")?.title === "Ada 4", "renamed");
     await tick(30);
@@ -2282,9 +2243,7 @@ describe("f(server client, dehydrate) → f(browser client, hydrate)", () => {
 
     release();
     await ready(list);
-    await server.send((client) =>
-      client.RenameNote({ NoteId: "n2", title: "Bob 2" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: "n2", title: "Bob 2" }));
     await until(() => list.get("n2")?.title === "Bob 2", "feed after hydrate");
   });
 });
@@ -2331,9 +2290,7 @@ describe("f(ready subsets, change outside the feed)", () => {
     const { list, one, book } = subsets(db);
     await ready(list, one, book);
 
-    await server.send((client) =>
-      client.RenameNote({ NoteId: ada.NoteId, title: "Abel" }),
-    );
+    await server.send((client) => client.RenameNote({ NoteId: ada.NoteId, title: "Abel" }));
     await server.indexed((stored) => stored.get(ada.NoteId)?.title === "Abel");
     await Effect.runPromise(clock.adjust(1_000));
     expect(titles(list)).toEqual(["n1:Ada"]);

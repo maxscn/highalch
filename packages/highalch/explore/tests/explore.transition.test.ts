@@ -47,7 +47,7 @@ const save = Explore.source("save", { step: () => Machine.when({ type: "Save" })
 const settle = Explore.source("settle", { step: () => Story.settle() });
 
 const remote = Explore.source("remote", {
-  step: () => Alchemy.remote(n1, new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
+  step: () => Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
 });
 
 /** The rule the broken editor breaks: it says Saved after its save was rejected. */

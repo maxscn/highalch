@@ -204,7 +204,7 @@ describe("f(step label) → its kind, as a rule's step._tag reads it", () => {
     expect(tagOf('when {"NoteId":"n1"}')).toBe("When");
     expect(tagOf("rejected NoteLocked")).toBe("Rejected");
     expect(tagOf("editor: send Save")).toBe("Send");
-    expect(tagOf("[acc-2] remote Note/n1: RenameNote")).toBe("Remote");
+    expect(tagOf("[acc-2] remote RenameNote")).toBe("Remote");
     expect(tagOf("")).toBe("Step");
   });
 });

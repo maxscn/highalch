@@ -106,10 +106,9 @@ describe("f(read declarations, feed burst) as stories", () => {
           "WrappedNotes",
         ]);
       }),
-      Alchemy.remote(refOf(ada), new RenameNote({ NoteId: "n1", title: "Ada 2" })),
+      Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada 2" })),
       Alchemy.remote(
-        refOf(cyd),
-        new CreateNote({ ...input, BookId: cyd.BookId, title: cyd.title }),
+        new CreateNote({ ...input, NoteId: cyd.NoteId, BookId: cyd.BookId, title: cyd.title }),
       ),
       Db.then(list, added),
       Db.then(single, [{ title: "Cyd" }]),
@@ -236,11 +235,10 @@ describe("f(subsets, load) as stories", () => {
       Db.open(list),
       Db.then(list, { state: "Loading" }),
       // The query answered from the store as it was; these writes land after its cursor.
-      Alchemy.remote(refOf(ada), new RenameNote({ NoteId: "n1", title: "Ada 2" })),
-      Alchemy.remote(refOf(bob), new DeleteNote({ NoteId: "n2" })),
+      Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada 2" })),
+      Alchemy.remote(new DeleteNote({ NoteId: "n2" })),
       Alchemy.remote(
-        NoteAggregate.ref("n3"),
-        new CreateNote({ account: "acc-1", BookId: "b1", title: "Cyd" }),
+        new CreateNote({ NoteId: "n3", account: "acc-1", BookId: "b1", title: "Cyd" }),
       ),
       Db.then(list, { state: "Loading" }),
       Story.release(),
@@ -275,13 +273,13 @@ describe("f(ready subsets, another client's change) as stories", () => {
       Db.open(list),
       Db.open(one),
       Db.open(book),
-      Alchemy.remote(refOf(ada), new RenameNote({ NoteId: "n1", title: "Ada 2" })),
+      Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada 2" })),
       Db.then(list, [{ title: "Ada 2" }, { title: "Bob" }]),
       Db.then(one, [{ title: "Ada 2" }]),
       Db.then(book, [{ title: "Ada 2" }]),
       Alchemy.given(refOf(ada), new NoteChanged({ note: { ...ada, title: "Ada 3" } })),
       Db.then(one, [{ title: "Ada 3" }]),
-      Alchemy.remote(refOf(ada), new DeleteNote({ NoteId: "n1" })),
+      Alchemy.remote(new DeleteNote({ NoteId: "n1" })),
       Db.then(list, [{ title: "Bob" }]),
       Db.then(one, []),
       Db.then(book, []),
@@ -300,8 +298,7 @@ describe("f(ready subsets, another client's change) as stories", () => {
       Story.drop(),
       Db.then(book, { state: "Retrying", fields: { attempt: 2 } }),
       Alchemy.remote(
-        NoteAggregate.ref("n4"),
-        new CreateNote({ account: "acc-1", BookId: "b1", title: "Dee" }),
+        new CreateNote({ NoteId: "n4", account: "acc-1", BookId: "b1", title: "Dee" }),
       ),
       Db.then(book, [{ NoteId: "n1" }]),
       Story.resume(),
@@ -342,7 +339,7 @@ describe("f(ready subsets, another client's change) as stories", () => {
     await story.with({ rules: Db.rules })(
       Alchemy.from(AlchemyStory.given(refOf(ada), new NoteCreated({ note: ada }))),
       Db.then(one, [{ title: "Ada" }]),
-      Alchemy.from(AlchemyStory.when(refOf(ada), new RenameNote({ NoteId: "n1", title: "Ada 2" }))),
+      Alchemy.from(AlchemyStory.when(new RenameNote({ NoteId: "n1", title: "Ada 2" }))),
       Db.then(one, [{ title: "Ada 2", $hasPendingWrites: false }]),
     );
   });
@@ -416,7 +413,7 @@ describe("f(deferred settlement, command) as stories", () => {
 
   const saved = (EntryId: string, text: string) =>
     Story.remote("save as another client", (api: typeof LedgerApi.Client.Service) =>
-      api.SaveEntry(JSON.stringify(["acc-1", EntryId]), { value: { text } }),
+      api.SaveEntry({ account: "acc-1", value: { EntryId, text } }),
     );
 
   it("f(stored later, update) → settled by the row delivered under the command's id (cause)", async () => {

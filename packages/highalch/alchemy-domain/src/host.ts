@@ -12,16 +12,12 @@ export type ClientOf<A extends Domain.Api.Any> =
 /**
  * A story's host of an alchemy Domain: a host (`@highalch/story`'s) whose clients are the Api's,
  * and which can seed history (`seed`, for `Alchemy.given`) and send a command as another writer
- * (`send`, for `Alchemy.remote(ref, command)`: its failure, if any).
+ * (`send`, for `Alchemy.remote(command)`: its failure, if any).
  */
 export type DomainHost<A extends Domain.Api.Any = Domain.Api.Any> = Host<ClientOf<A>> & {
   readonly api: A;
   readonly seed: (ref: Aggregate.Ref, events: ReadonlyArray<Tagged>) => Promise<void>;
-  readonly send: (
-    ref: Aggregate.Ref,
-    command: Tagged,
-    commandId: string,
-  ) => Promise<Option.Option<string>>;
+  readonly send: (command: Tagged, commandId: string) => Promise<Option.Option<string>>;
 };
 
 /** Whether a story's host hosts an alchemy Domain. */
@@ -168,12 +164,12 @@ export const domain =
           }),
         );
       },
-      send: async (ref, command, commandId) => {
+      send: async (command, commandId) => {
         const aggregate = internals.commands.get(command._tag);
 
         if (!aggregate) throw new Error(`No aggregate handles ${command._tag}`);
 
-        const exit = await hosted.runPromiseExit(aggregate.send(ref, command, { commandId }));
+        const exit = await hosted.runPromiseExit(aggregate.send(command, { commandId }));
 
         return Exit.match(exit, {
           onSuccess: () => Option.none(),

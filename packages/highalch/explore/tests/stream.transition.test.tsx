@@ -212,7 +212,7 @@ describe("f(exploration, shards, stream) → every sequence once, as tiles of on
             { name: "submit", values: 1 },
           ],
           setup: [
-            'given Note/["acc-1","n1"]: NoteCreated',
+            "given Note/n1: NoteCreated",
             'open NoteRows/Notes:{"account":"acc-1"}:{}',
             "render",
           ],
