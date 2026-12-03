@@ -18,7 +18,7 @@ TanStack DB `useLiveQuery`; writes are native TanStack DB transactions; states a
 import * as LowAlch from "@lowalch/tanstack-db";
 ```
 
-Peer dependencies: `effect` 4.1.4, `@alchemy.run/domain` 2.0.0-beta.87, `@tanstack/db` and
+Peer dependencies: `effect` 4.2.0, `@alchemy.run/domain` 2.0.0-beta.88, `@tanstack/db` and
 `@tanstack/react-db` 1.0.0-rc.1.5, `react` 19.2.7; optional `xstate` 6.0.0-beta.3 and
 `@xstate/effect` 1.0.0-beta.2 (only for `@lowalch/tanstack-db/xstate`).
 

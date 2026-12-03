@@ -53,13 +53,13 @@
     "vite-plus": "catalog:"
   },
   "peerDependencies": {
-    "@alchemy.run/domain": "2.0.0-beta.87",
+    "@alchemy.run/domain": "2.0.0-beta.88",
     "@highalch/story": "workspace:^",
     "@highalch/tanstack-db": "workspace:^",
     "@highalch/tanstack-offline": "workspace:^",
     "@lowalch/tanstack-db": "workspace:^",
     "@tanstack/db": "1.0.0-rc.1.5",
-    "effect": "^4.1.4",
+    "effect": "^4.2.0",
     "react": "^19.2.7"
   }
 }

@@ -57,7 +57,7 @@
     "@highalch/story": "workspace:^",
     "@tanstack/db": "1.0.0-rc.1.5",
     "@tanstack/react-db": "1.0.0-rc.1.5",
-    "effect": "^4.1.4",
+    "effect": "^4.2.0",
     "react": "^19.2.7"
   }
 }

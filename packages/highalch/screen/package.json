@@ -59,9 +59,9 @@
     "vite-plus": "catalog:"
   },
   "peerDependencies": {
-    "@effect/atom-react": "^4.1.4",
+    "@effect/atom-react": "^4.2.0",
     "@highalch/story": "workspace:^",
-    "effect": "^4.1.4",
+    "effect": "^4.2.0",
     "happy-dom": "^20.11.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7"

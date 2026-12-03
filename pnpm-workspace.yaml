@@ -11,11 +11,20 @@ catalogMode: prefer
 minimumReleaseAge: 4320
 strictDepBuilds: true
 blockExoticSubdeps: true
+# Exact versions admitted before they are three days old, each reviewed: published from the
+# project's GitHub Actions with SLSA provenance, no install scripts. Remove an entry once its
+# version is older than the cutoff.
+minimumReleaseAgeExclude:
+  - "@alchemy.run/domain@2.0.0-beta.88"
+  - "@alchemy.run/node-utils@2.0.0-beta.88"
+  - "@effect/atom-react@4.2.0"
+  - alchemy@2.0.0-beta.88
+  - effect@4.2.0
 
 catalog:
-  "@alchemy.run/domain": 2.0.0-beta.87
+  "@alchemy.run/domain": 2.0.0-beta.88
   "@changesets/cli": ^3.0.3
-  "@effect/atom-react": 4.1.4
+  "@effect/atom-react": 4.2.0
   "@tanstack/db": 1.0.0-rc.1.5
   "@tanstack/offline-transactions": 1.2.0
   "@tanstack/react-db": 1.0.0-rc.1.5
@@ -25,7 +34,7 @@ catalog:
   "@types/react-dom": 19.2.3
   "@types/ws": 8.18.1
   "@xstate/effect": 1.0.0-beta.2
-  effect: 4.1.4
+  effect: 4.2.0
   happy-dom: 20.11.1
   react: 19.2.7
   react-dom: 19.2.7

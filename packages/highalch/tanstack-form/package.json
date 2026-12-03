@@ -62,7 +62,7 @@
   "peerDependencies": {
     "@highalch/story": "workspace:^",
     "@tanstack/react-form": "1.33.5",
-    "effect": "^4.1.4",
+    "effect": "^4.2.0",
     "react": "^19.2.7"
   }
 }
