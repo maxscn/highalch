@@ -124,7 +124,6 @@ describe("f(offline client, command)", () => {
         commandId: tx.id,
         name: "NoteRows/rename",
         command: "RenameNote",
-        target: JSON.stringify(["acc-1", "n1"]),
         key: "n1",
         input: { NoteId: "n1", title: "Abel" },
         at: expect.any(Number),

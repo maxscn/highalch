@@ -18,7 +18,7 @@ TanStack DB `useLiveQuery`; writes are native TanStack DB transactions; states a
 import * as LowAlch from "@lowalch/tanstack-db";
 ```
 
-Peer dependencies: `effect` 4.1.4, `@alchemy.run/domain` 2.0.0-beta.87, `@tanstack/db` and
+Peer dependencies: `effect` 4.2.0, `@alchemy.run/domain` 2.0.0-beta.88, `@tanstack/db` and
 `@tanstack/react-db` 1.0.0-rc.1.5, `react` 19.2.7; optional `xstate` 6.0.0-beta.3 and
 `@xstate/effect` 1.0.0-beta.2 (only for `@lowalch/tanstack-db/xstate`).
 
@@ -51,7 +51,6 @@ export class CustomerRows extends LowAlch.Rows("CustomerRows", {
   key: "CustomerId", // its key field (a string)
   from: [CustomerRecord], // aggregates or views
   scope: ({ event }) => event.account, // the feed (scope) an event belongs to
-  target: (key, scope) => JSON.stringify([scope, key]), // optional: the aggregate a row's commands address
   on: {
     CustomerCreated: (event) => LowAlch.upserted(event.customer),
     CustomerChanged: (event) => LowAlch.upserted(event.customer),
@@ -85,11 +84,8 @@ App.layer(Layer.mergeAll(handlers, RecordChangesWriter.layer, RecordChangesLive)
   outcome.
 - `scope(input)` returns the feed (the stream key) the event belongs to, or `undefined` to leave
   it out of every feed. Events without an `on` handler are routed nowhere.
-- `target(key, scope)` gives the alchemy target (the aggregate instance) of a command that
-  addresses the row with that key, in the client's scope. It is declared here because this is
-  where the aggregate is known (for example, aggregates keyed by `[scope, key]` as JSON,
-  which alchemy's types cannot reveal). Without it the target is the row key itself. Its return
-  type is checked against every command of the entity's collection that uses it.
+- The aggregate instance a command addresses is the Domain's to say: a command's input names it
+  and the aggregate's `keyOf` reads it (alchemy 2.0.0-beta.88). An entity declares no target.
 - `cause(event)` names the command whose change an event delivers when that is not the command
   that recorded it, for example a policy that settles a command's write after it persisted, under
   its own command id. The entry carries it (`cause`), and the browser settles that command with
@@ -149,17 +145,13 @@ export const customers = LowAlch.collection(CustomerRows, {
       },
     }),
     registerEmail: RegisterCustomerEmail, // bare: no optimistic change
-    // `{ CustomerId, IntoId }`: the row is `CustomerId`, the command addresses the other record.
-    merge: LowAlch.sends(MergeCustomers, {
-      target: (input, scope) => JSON.stringify([scope, input.IntoId]),
-    }),
+    // `{ CustomerId, IntoId }`: the row is `CustomerId`; the aggregate's `keyOf` reads `IntoId`.
+    merge: LowAlch.sends(MergeCustomers),
   },
 });
 
 export const summary = LowAlch.query(DashboardSummary); // not an entity: one row, no feed
-export const refresh = LowAlch.command(RefreshSomething, {
-  target: (_input, scope) => scope, // a command with no rows to edit declares its target
-});
+export const refresh = LowAlch.command(RefreshSomething); // no rows to edit
 ```
 
 ### Entity reads
@@ -231,26 +223,21 @@ export const tasks = LowAlch.collection(TaskRows, {
 `fixtures/tasks.ts` is the whole pattern: an owner's feed, two id-only views, one query, one
 `canRead`.
 
-**Which row a command addresses, and which aggregate.** A call passes only the command's input;
-the package resolves the rest from the declarations, in this order:
+**Which row a command addresses, and which aggregate.** A call passes only the command's input.
+The aggregate instance it addresses is in that input: the aggregate's `keyOf` reads it, on the
+server and in LowAlch's local prediction alike. The row its optimistic edit changes is the input's
+field named like the row key (`CustomerId` above), or the command's `key: (input) => string`
+option. A command of an entity whose input has neither is a **compile error** at the `collection`
+declaration (`updates`, `deletes`, `edits`, `sends` and bare commands).
 
-1. The row key: the input's field named like the row key (`CustomerId` above), or the command's
-   `key: (input) => string` option. A command of an entity whose input has neither is a
-   **compile error** at the `collection` declaration (`updates`, `deletes`, `edits`, `sends` and
-   bare commands).
-2. The target: the command's own `target: (input, scope) => Target` option when it addresses
-   something else, else the `Rows` entity's `target(key, scope)` (by default the key). The entity's
-   target type must be the command's target type (a branded target needs the command's own
-   `target`), and a command's `target` must return it: both are compile errors otherwise.
-
-| Declaration                                         | What it does                                                           |
-| --------------------------------------------------- | ---------------------------------------------------------------------- |
-| `inserts(Cmd, { row, key?, target? })`              | a create: `row(input, key)` is the pending row (checked as a row)      |
-| `updates(Cmd, { key?, target?, fields?, input? }?)` | the input's fields that are row fields replace the row's (not the key) |
-| `deletes(Cmd, { key?, target? }?)`                  | the row leaves every subset                                            |
-| `edits(Cmd, { change, key?, target? })`             | `change(draft, input)` edits a writable draft typed from the row       |
-| `sends(Cmd, { key?, target? }?)` or a bare `Cmd`    | no optimistic change; the command settles through the feed             |
-| `LowAlch.command(Cmd, { target })`                  | not an entity: no row key; `target(input, scope)` is required          |
+| Declaration                                | What it does                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------- |
+| `inserts(Cmd, { row, key? })`              | a create: `row(input, key)` is the pending row (checked as a row)      |
+| `updates(Cmd, { key?, fields?, input? }?)` | the input's fields that are row fields replace the row's (not the key) |
+| `deletes(Cmd, { key? }?)`                  | the row leaves every subset                                            |
+| `edits(Cmd, { change, key? })`             | `change(draft, input)` edits a writable draft typed from the row       |
+| `sends(Cmd, { key? }?)` or a bare `Cmd`    | no optimistic change; the command settles through the feed             |
+| `LowAlch.command(Cmd)`                     | not an entity: no row key                                              |
 
 **Nested inputs.** When a command's input holds the row fields under another field
 (`{ value: { CustomerId, … } }`), `updates` declares `fields: (input) => input.value` (the fields a
@@ -258,15 +245,11 @@ call sets) and, for `paced`, `input: (row) => ({ value: row })` (the input sent 
 `key: (input) => input.value.CustomerId` names the row.
 
 **Creates.** The pending row needs its key before the server answers, so `inserts` chooses it on
-the client: `key(input)` when declared (a key the caller can predict from the input), otherwise a
-fresh `crypto.randomUUID()`. The entity's `target(key, scope)` (or the command's
-`target(input, scope, key)`) addresses the new aggregate, so the server's row has the same key and
-the pending row is replaced in place.
-
-**`LowAlch.command` targets.** A command outside an entity has no row key, so it declares
-`target`. The one exception is a singleton aggregate whose target schema is one literal
-(`target: Schema.Literal("settings")`): that literal is the only possible target, so `target` may
-be omitted. Any other omission is a compile error (the declaration needs two arguments).
+the client: `key(input)` when declared (a key the caller can predict from the input), else the
+input's field named like the row key when the call passes it, otherwise a fresh
+`crypto.randomUUID()`. A call may leave that field out (its type makes it optional): the input is
+sent with the chosen key in it, so the aggregate's `keyOf` addresses the new instance by it, the
+server's row has the same key and the pending row is replaced in place.
 
 ## Reads: stock `useLiveQuery`
 
@@ -391,12 +374,11 @@ await tx.when("settled"); // rejects with the original tagged rejection
 customers.addComment({ CustomerId: id, Comment });
 ```
 
-- A call takes the command's input only; a `target` at a call site is a type error. The package
-  resolves the target from the declarations and sends plain, serialisable data,
-  `{ target, input }`. The transaction's id is the Domain `commandId` (pass `id` to choose it), so
-  a resend with the same id is idempotent.
-- The client's scope is part of the target, so a call needs a client: with none registered it
-  throws before anything is sent.
+- A call takes the command's input only, which names the aggregate instance it addresses; a
+  `target` at a call site is a type error. The package sends plain, serialisable data: the input,
+  with `consistency: "eventual"` (it settles through the feed instead). The transaction's id is the
+  Domain `commandId` (pass `id` to choose it), so a resend with the same id is idempotent.
+- A call needs a client: with none registered it throws before anything is sent.
 - It applies the optimistic change (`inserts`/`updates`/`deletes`/`edits`) to every
   materialised subset of the entity that shows the row (an insert goes where the subset's rule
   holds, or to subsets without a rule), sends the command, and **settles when the feed has
@@ -409,7 +391,9 @@ customers.addComment({ CustomerId: id, Comment });
 - A typed rejection rolls back and reaches `onRejected`, `when("settled")`, `effect` and
   `result` as the original instance. `onRejected` takes one handler per tag or `anyOf(...)` key,
   with `orElse` required unless every error is listed; it is checked against
-  `Api.CommandClient`'s errors for that command.
+  `Api.CommandClient`'s errors for that command, less two LowAlch rules out: `ConsistencyTimeout`
+  (it never asks for `"strong"`) and `CommandIdReused` (each call has its own id). Either one
+  reaching a call is a bug, so it fails as a `LowAlch.Defect`.
 - If the feed does not deliver within the client's `settleTimeout`, the command settles as
   `Unconfirmed` (the server accepted it) and the entity's subsets reload; it never hangs.
 - `Committed` means the loaded subsets hold the change. When no feed can deliver it (a client
@@ -427,10 +411,10 @@ customers.addComment({ CustomerId: id, Comment });
 - `command.options`: `{ onMutate, mutationFn }` for `createOptimisticAction`. A call that edits
   no loaded row runs the command beside the (empty) transaction, which TanStack completes at once.
   `onMutate` resolves the call (a create's key is chosen there) and `mutationFn` sends that same
-  key and target.
+  key.
 - `updates` commands also have `command.paced`: `{ onMutate, mutationFn }` for
-  `usePacedMutations` (add a `strategy`). Each call resolves its row key and target as a direct
-  call does; the merged transaction sends one command per edited row to that target, with its
+  `usePacedMutations` (add a `strategy`). Each call resolves its row key as a direct call does;
+  the merged transaction sends one command per edited row, with its
   input read from the row's key and the fields the merged calls changed (so the input fields
   must be row fields; `input(row)` receives that partial row), under the id
   `<transaction id>:<row key>` (paced transactions cannot take a caller id).
@@ -597,8 +581,8 @@ It is built on TanStack DB's `@tanstack/offline-transactions` (an optional peer,
 executor stores, orders, retries and replays the calls and elects the tab that sends. LowAlch
 writes no outbox of its own.
 
-- **A call is stored as data** before it is sent: the declaration's name, the target from the
-  command's own `target`, the input encoded by the command's schema, and the `commandId`. The
+- **A call is stored as data** before it is sent: the declaration's name, the row key, the input
+  encoded by the command's schema (it names the aggregate instance), and the `commandId`. The
   queue is a local collection of the client, `calls`, readable like any other; a row leaves when
   its call settled.
 - **Replay after a reload.** The next client of the same scope restores the queue and sends each

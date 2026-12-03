@@ -26,13 +26,11 @@ export class Forbidden extends Domain.Rejection("PredictionForbidden") {}
 const forbidden = new Forbidden();
 
 class Create extends Domain.Command("PredictionCreate", {
-  target: Schema.String,
-  input: { title: Schema.String },
+  input: { id: Schema.String, title: Schema.String },
   events: [Saved],
 }) {}
 
 class Rename extends Domain.Command("PredictionRename", {
-  target: Schema.String,
   input: { id: Schema.String, title: Schema.String },
   events: [Saved],
   rejects: [Forbidden],
@@ -46,6 +44,7 @@ class Note extends Domain.Aggregate("PredictionNote", {
   state: State,
   initial: { owner: "owner" },
   commands: [Create, Rename],
+  keyOf: (command) => command.id,
   decide: {
     PredictionCreate: (state, command, { id }) => [
       new Saved({ row: { id, owner: state.owner, title: command.title.toUpperCase() } }),

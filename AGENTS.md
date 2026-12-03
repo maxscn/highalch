@@ -47,7 +47,7 @@ parallel, and start no dev servers.
   exactly. `@highalch/examples` is reached by the Vite alias only, never as a dependency: it
   depends on the packages whose tests use it.
 
-- **Effect v4** (`effect` 4.1.4, matching `@alchemy.run/domain` 2.0.0-beta.87). Shared code uses
+- **Effect v4** (`effect` 4.2.0, matching `@alchemy.run/domain` 2.0.0-beta.88). Shared code uses
   native guards, `Option` and `Match` instead of ternaries. Preserve narrowing and lazy
   execution. JSX keeps ordinary conditional rendering.
 - **Terse names, namespaces for context.** Consumers write `import * as LowAlch from

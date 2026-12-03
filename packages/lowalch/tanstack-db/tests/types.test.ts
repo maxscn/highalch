@@ -436,7 +436,7 @@ export function Commands() {
     { onRejected: { NoteExists: () => null, orElse: () => null } },
   );
 
-  // @ts-expect-error the target is declared on the Rows entity, never passed at a call site
+  // @ts-expect-error a call passes the input only: it names the note it addresses
   notes.rename({ NoteId: "n", title: "t", target: "n" });
 
   // @ts-expect-error the previous `{ target, input }` call shape is gone
@@ -444,6 +444,12 @@ export function Commands() {
 
   // @ts-expect-error the input of CreateNote requires a title
   notes.create({ account: "a", BookId: "b" });
+
+  // A create may leave out its key field (filled with the created key), or pass it.
+  notes.create({ NoteId: "n", account: "a", BookId: "b", title: "t" });
+
+  // @ts-expect-error a create's key field is still the command's: a string
+  notes.create({ NoteId: 1, account: "a", BookId: "b", title: "t" });
 
   // @ts-expect-error the input of NoteById is `{ NoteId }`
   notes.get({ id: "n" });
@@ -469,24 +475,13 @@ export function Commands() {
 
 /** A command whose input has no field named like the note key. */
 class Retitle extends Domain.Command("Retitle", {
-  target: Schema.String,
   input: { title: Schema.String },
 }) {}
 
-/** A command whose target type is branded: a plain string target does not fit it. */
-const Address = Schema.String.pipe(Schema.brand("NoteAddress"));
+/** A singleton aggregate's command: no input. */
+class RefreshAll extends Domain.Command("RefreshAll", {}) {}
 
-class BrandedRename extends Domain.Command("BrandedRename", {
-  target: Address,
-  input: { NoteId: Schema.String, title: Schema.String },
-}) {}
-
-/** A singleton aggregate's command: its target schema is one literal. */
-class RefreshAll extends Domain.Command("RefreshAll", {
-  target: Schema.Literal("all"),
-}) {}
-
-/** Declarations: rows, queries, keys and targets are checked against the entity. */
+/** Declarations: rows, queries and keys are checked against the entity. */
 export const Declarations = () => {
   LowAlch.collection(NoteRows, {
     queries: {
@@ -514,7 +509,7 @@ export const Declarations = () => {
       edit: LowAlch.edits(Retitle, { change: (draft) => draft }),
       // @ts-expect-error the same for a bare command
       bare: Retitle,
-      // A declared key (or target) is enough.
+      // A declared key is enough.
       keyed: LowAlch.updates(Retitle, { key: (input) => input.title }),
       sent: LowAlch.sends(Retitle, { key: (input) => input.title }),
       // An `inserts` key is a fresh id by default: no key field is needed.
@@ -530,35 +525,23 @@ export const Declarations = () => {
     },
   });
 
-  LowAlch.collection(NoteRows, {
-    queries: { get: NoteById },
-    commands: {
-      // @ts-expect-error the entity's target is a plain string, not BrandedRename's NoteAddress
-      rename: LowAlch.updates(BrandedRename),
-      // A per-command target of the command's own target type is accepted.
-      renamed: LowAlch.updates(BrandedRename, {
-        target: (input, scope) => Address.make(JSON.stringify([scope, input.NoteId])),
-      }),
-    },
-  });
-
-  // @ts-expect-error a per-command target must return the command's target type
-  LowAlch.updates(RenameNote, { target: () => 1 });
+  // @ts-expect-error a declaration has no target: the aggregate's `keyOf` reads the input
+  LowAlch.updates(RenameNote, { target: () => "n" });
 
   // @ts-expect-error a key reads the command's input: PinNote has no title
   LowAlch.edits(PinNote, { key: (input) => input.title, change: () => {} });
 
-  // @ts-expect-error `updates` takes `key` and `target` only
+  // @ts-expect-error `updates` takes `key`, `fields` and `input` only
   LowAlch.updates(RenameNote, { keys: () => "n" });
 
-  LowAlch.Rows("BadTarget", {
+  LowAlch.Rows("NoTarget", {
     feed: NotebookChanges,
     row: Note,
     key: "NoteId",
     from: [NoteAggregate],
     scope: () => undefined,
-    // @ts-expect-error an entity's target is a string
-    target: (key: string) => key.length,
+    // @ts-expect-error an entity declares no target: each command's input names its instance
+    target: (key: string) => key,
     on: {},
   });
 
@@ -574,15 +557,13 @@ export const Declarations = () => {
   // An unguarded feed fails only in transport.
   expectTypeOf<LowAlch.FeedError<typeof NoteRows>>().toEqualTypeOf<RpcClientError>();
 
-  // @ts-expect-error a command outside an entity declares its target
+  // A command outside an entity: its input names the instance, as an aggregate's `keyOf` reads it.
   LowAlch.command(RenameNote);
 
-  LowAlch.command(RenameNote, { target: (input, scope) => `${scope}/${input.NoteId}` });
+  // @ts-expect-error `command` takes no target
+  LowAlch.command(RenameNote, { target: (input) => input.NoteId });
 
-  // @ts-expect-error the target function returns the command's target type
-  LowAlch.command(BrandedRename, { target: (input) => input.NoteId });
-
-  // A singleton aggregate's one literal target needs no declaration.
+  // A singleton aggregate's command, whose `keyOf` answers its one id.
   LowAlch.command(RefreshAll);
 
   return null;

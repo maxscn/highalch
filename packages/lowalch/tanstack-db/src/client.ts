@@ -75,7 +75,6 @@ export type Queued = {
   readonly commandId: string;
   /** The declaration that replays it: `<entity>/<declared name>`. */
   readonly name: string;
-  readonly target: string;
   readonly input: Input;
   /** The key of the row the call addresses (empty for a command with no rows). */
   readonly key: string;
@@ -151,9 +150,8 @@ type QueryEndpoint = (
 ) => Endpoint<Answer | null>;
 
 type CommandEndpoint = (
-  target: string,
   input: Input,
-  options: { readonly commandId: string },
+  options: { readonly commandId: string; readonly consistency: "eventual" },
 ) => Endpoint<Receipt>;
 
 /** The Api client: its streams, queries and commands by name. */

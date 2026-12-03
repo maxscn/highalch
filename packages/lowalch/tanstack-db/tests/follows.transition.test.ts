@@ -327,6 +327,8 @@ describe("f(offline client following views, restart)", () => {
 
     await share(ada, TaskId, "selected", [person("bob").email]);
     await shows(theirs, ["Plan"], "Bob sees it");
+    // The share's stored call leaves the queue after it settled: the one stored next is the rename.
+    await until(() => on.storage.stored.size === 0, "the share left the queue");
 
     on.network.set(false);
 

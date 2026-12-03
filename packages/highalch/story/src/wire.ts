@@ -6,10 +6,9 @@ import type { Answer, Input, Tagged } from "./values";
 export const transport = (message = "socket closed") =>
   new RpcClientError({ reason: new RpcClientDefect({ message, cause: new Error(message) }) });
 
-/** A command one of the story's clients sent: its name, target, input and command id. */
+/** A command one of the story's clients sent: its name, input and command id. */
 export type Sent = {
   readonly name: string;
-  readonly target: string;
   readonly input: Input;
   /** The id the client sent it with (a LowAlch command's transaction id), if any. */
   readonly commandId: Option.Option<string>;
@@ -286,13 +285,12 @@ export class Wire {
             return this.counted(name, endpoint(...args), true, false);
           }
 
-          const options: unknown = args[2];
+          const options: unknown = args[1];
 
           const sent: Sent = {
             name,
-            target: String(args[0]),
-            // SAFETY: a command's second argument is its input.
-            input: (args[1] ?? {}) as Input,
+            // SAFETY: a command's first argument is its input.
+            input: (args[0] ?? {}) as Input,
             commandId: Option.filter(
               Option.fromUndefinedOr<unknown>(
                 Predicate.hasProperty(options, "commandId") ? options.commandId : undefined,

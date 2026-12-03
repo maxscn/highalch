@@ -51,6 +51,6 @@
     "@highalch/story": "workspace:^",
     "@highalch/tanstack-db": "workspace:^",
     "@tanstack/offline-transactions": "1.2.0",
-    "effect": "^4.1.4"
+    "effect": "^4.2.0"
   }
 }

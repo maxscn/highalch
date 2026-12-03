@@ -174,7 +174,6 @@ export type RowsDefinition<
   RowSchema extends Schema.Top,
   KeyField extends keyof RowSchema["Type"] & string,
   From extends ReadonlyArray<ViewModule.Source>,
-  Target extends string = KeyOf<RowSchema, KeyField>,
 > = {
   /** The feed this entity's changes go to (shared with other entities of the same scope). */
   readonly feed: F;
@@ -190,13 +189,6 @@ export type RowsDefinition<
     : never;
   /** The feed (scope) an event belongs to, or `undefined` to leave it out of every feed. */
   readonly scope: (input: ViewModule.Inputs<From>) => F["feed"]["scope"]["Type"] | undefined;
-  /**
-   * The aggregate a row's commands address: the target of a command, from the row key and the
-   * client's scope (for example `(key, scope) => JSON.stringify([scope, key])`). Defaults to the
-   * row key itself. Every command of the entity's collection uses it, unless the command declares
-   * its own `target`.
-   */
-  readonly target?: (key: KeyOf<RowSchema, KeyField>, scope: F["feed"]["scope"]["Type"]) => Target;
   /**
    * Each source event's row changes: `LowAlch.upserted(row)`, `LowAlch.removed(key)`, several
    * of them, or nothing. The feed keeps no row, so the event (or a source view's state) must carry
@@ -214,19 +206,15 @@ export type RowsDefinition<
   readonly cause?: (event: ViewModule.Inputs<From>["event"]) => string | undefined;
 };
 
-/** What a `Rows` entity carries for its collections: its row, key field, target and feed. */
-export type Meta<RowSchema extends Schema.Top, KeyField extends string, Target extends string> = {
+/** What a `Rows` entity carries for its collections: its row, key field and feed. */
+export type Meta<RowSchema extends Schema.Top, KeyField extends string> = {
   readonly row: RowSchema;
   readonly key: KeyField;
-  /** The target of a command addressing the row with this key, in the scope of a client. */
-  readonly target: (key: string, scope: string) => string;
   /** Whether changes can arrive after their command's receipt (the entity declares `cause`). */
   readonly deferred: boolean;
   readonly state?: (row: object) => unknown;
   /** Type-level only: the row. */
   readonly "~row": RowSchema["Type"];
-  /** Type-level only: what `target` returns, checked against each command's target. */
-  readonly "~target": Target;
 };
 
 /** A source event or source value, which the projection hands to `on` untouched. */
@@ -288,10 +276,9 @@ export const Rows = <
   RowSchema extends Schema.Top,
   const KeyField extends keyof RowSchema["Type"] & string,
   const From extends ReadonlyArray<ViewModule.Source>,
-  Target extends string = KeyOf<RowSchema, KeyField>,
 >(
   name: Name,
-  definition: RowsDefinition<F, RowSchema, KeyField, From, Target>,
+  definition: RowsDefinition<F, RowSchema, KeyField, From>,
 ) => {
   const feed = definition.feed.feed;
 
@@ -356,24 +343,14 @@ export const Rows = <
     },
   };
 
-  const target = definition.target;
-
-  const meta: Meta<RowSchema, KeyField, Target> = {
+  const meta: Meta<RowSchema, KeyField> = {
     row: definition.row,
     key: definition.key,
-    target: (key, scope) => {
-      if (!target) return key;
-
-      // SAFETY: a command's row key is a key of this row, and the scope is the client's.
-      return target(key as KeyOf<RowSchema, KeyField>, scope as F["feed"]["scope"]["Type"]);
-    },
     deferred: definition.cause !== undefined,
     // The client supplies a row from this entity’s own subset.
-    state: definition.state as Meta<RowSchema, KeyField, Target>["state"],
-    // SAFETY: type-level fields; nothing reads their values.
+    state: definition.state as Meta<RowSchema, KeyField>["state"],
+    // SAFETY: a type-level field; nothing reads its value.
     "~row": undefined as never,
-    // SAFETY: as above.
-    "~target": undefined as never,
   };
 
   return class {
@@ -393,11 +370,9 @@ export type Any = {
   readonly rows: {
     readonly row: Schema.Top;
     readonly key: string;
-    readonly target: (key: string, scope: string) => string;
     readonly deferred: boolean;
     readonly state?: (row: object) => unknown;
     readonly "~row": object;
-    readonly "~target": string;
   };
   readonly writer: Writer;
 };

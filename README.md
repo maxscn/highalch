@@ -25,8 +25,8 @@ This repository holds two npm scopes:
 | [`@highalch/stream`](packages/highalch/stream/README.md)                     | The stream explorations send to an app while they run: the protocol's schemas and the client that sends it, with its auth                                                                    |
 | [`@highalch/studio`](packages/highalch/studio/README.md)                     | `highalch studio`: watch explorations live in a bundled browser UI on your machine                                                                                                           |
 
-The packages are ESM-only and built on Effect v4 (`effect` 4.1.4), `@alchemy.run/domain`
-2.0.0-beta.87 and `@tanstack/db` 1.0.0-rc.1.5. XState, react-dom, happy-dom, takumi and
+The packages are ESM-only and built on Effect v4 (`effect` 4.2.0), `@alchemy.run/domain`
+2.0.0-beta.88 and `@tanstack/db` 1.0.0-rc.1.5. XState, react-dom, happy-dom, takumi and
 `@effect/atom-react` are optional peers, needed only by the entries that use them.
 
 ## End to end
@@ -47,7 +47,6 @@ export class NoteRows extends LowAlch.Rows("NoteRows", {
   from: [NoteAggregate],
   scope: ({ event }) =>
     Predicate.isTagged(event, "NoteDeleted") ? event.account : event.note.account,
-  target: (key, scope) => JSON.stringify([scope, key]), // the aggregate a row's commands address
   on: {
     NoteCreated: (event) => LowAlch.upserted(event.note),
     NoteChanged: (event) => LowAlch.upserted(event.note),

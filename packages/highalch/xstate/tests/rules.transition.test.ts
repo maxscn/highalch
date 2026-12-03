@@ -7,7 +7,6 @@ import { Db } from "@highalch/tanstack-db";
 import { Machine } from "@highalch/xstate";
 import { editor } from "../../../../fixtures/editor";
 import {
-  address,
   NoteAggregate,
   NoteCreated,
   NoteLocked,
@@ -25,7 +24,7 @@ const story = Story.make(Alchemy.memory({ api: NotesApi, layer: notebook, servic
 
 const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", pinned: false };
 
-const n1 = NoteAggregate.ref(address("acc-1", "n1"));
+const n1 = NoteAggregate.ref("n1");
 
 const list = notes.list({ account: "acc-1" });
 
@@ -205,7 +204,7 @@ describe("f(step label) → its kind, as a rule's step._tag reads it", () => {
     expect(tagOf('when {"NoteId":"n1"}')).toBe("When");
     expect(tagOf("rejected NoteLocked")).toBe("Rejected");
     expect(tagOf("editor: send Save")).toBe("Send");
-    expect(tagOf("[acc-2] remote Note/n1: RenameNote")).toBe("Remote");
+    expect(tagOf("[acc-2] remote RenameNote")).toBe("Remote");
     expect(tagOf("")).toBe("Step");
   });
 });

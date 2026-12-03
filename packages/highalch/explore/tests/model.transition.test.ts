@@ -7,7 +7,6 @@ import { explore, pathsOf } from "@highalch/explore/xstate";
 import { Machine } from "@highalch/xstate";
 import { editor } from "../../../../fixtures/editor";
 import {
-  address,
   NoteAggregate,
   NoteCreated,
   NotesApi,
@@ -25,7 +24,7 @@ const story = Story.make(Alchemy.memory({ api: NotesApi, layer: notebook, servic
 
 const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", pinned: false };
 
-const n1 = NoteAggregate.ref(address("acc-1", "n1"));
+const n1 = NoteAggregate.ref("n1");
 
 const one = notes.get({ NoteId: "n1" });
 
@@ -103,7 +102,7 @@ const happen = (event: (typeof happeningEvents)[number], index: number): Story.S
     return Db.when(notes.rename, { NoteId: "n1", title: `local ${index}` });
 
   if (event.type === "REMOTE")
-    return Alchemy.remote(n1, new RenameNote({ NoteId: "n1", title: `remote ${index}` }));
+    return Alchemy.remote(new RenameNote({ NoteId: "n1", title: `remote ${index}` }));
 
   if (event.type === "DROP") return Story.drop();
 

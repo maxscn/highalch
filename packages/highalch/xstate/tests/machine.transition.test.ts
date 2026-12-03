@@ -7,7 +7,6 @@ import { Machine } from "@highalch/xstate";
 import { mark } from "@lowalch/tanstack-db/xstate";
 import { editor } from "../../../../fixtures/editor";
 import {
-  address,
   DeleteNote,
   NoteAggregate,
   NoteCreated,
@@ -33,9 +32,9 @@ const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", 
 
 const bob: Note = { NoteId: "n2", account: "acc-1", BookId: "b2", title: "Bob", pinned: false };
 
-const n2 = NoteAggregate.ref(address("acc-1", "n2"));
+const n2 = NoteAggregate.ref("n2");
 
-const n1 = NoteAggregate.ref(address("acc-1", "n1"));
+const n1 = NoteAggregate.ref("n1");
 
 const one = notes.get({ NoteId: "n1" });
 
@@ -240,7 +239,7 @@ describe("f(server history, running editor, data) → one story", () => {
       Db.open(list),
       Machine.start(editor, { input: { NoteId: "n1" } }),
       Machine.when({ type: "Edit", title: "Ada 2" }),
-      Alchemy.remote(n1, new DeleteNote({ NoteId: "n1" })),
+      Alchemy.remote(new DeleteNote({ NoteId: "n1" })),
       Db.then(list, []),
       Machine.when({ type: "Save" }),
       Db.rejected(new NoteMissing()),
@@ -255,7 +254,7 @@ describe("f(machines and data in one story) → what only the combination shows"
     await story.with({ rules: Db.rules })(
       Alchemy.given(n1, new NoteCreated({ note: ada })),
       Db.open(one),
-      Alchemy.remote(n1, new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
+      Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
       Db.then(one, [{ title: "Ada (theirs)", $hasPendingWrites: false }]),
       Machine.given(editor, { input: { NoteId: "n1" } }),
       // The user appends to the title the list shows now.
@@ -285,7 +284,7 @@ describe("f(machines and data in one story) → what only the combination shows"
       Db.open(one),
       Machine.start(editor, { input: { NoteId: "n1" } }),
       Machine.when({ type: "Edit", title: "Ada 2" }),
-      Alchemy.remote(n1, new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
+      Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
       Db.then(one, [{ title: "Ada (theirs)", $hasPendingWrites: false }]),
       Machine.then({ state: "Editing", context: { draft: "Ada 2" } }),
       Story.drop(),
