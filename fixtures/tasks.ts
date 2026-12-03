@@ -67,15 +67,13 @@ export class TaskDeleted extends Domain.Event("TaskDeleted", {
 }) {}
 
 export class CreateTask extends Domain.Command("CreateTask", {
-  target: Schema.String,
-  input: { owner: Schema.String, title: Schema.String },
+  input: { TaskId: Schema.String, owner: Schema.String, title: Schema.String },
   middleware: [Session],
   events: [TaskCreated],
   rejects: [NotOwner],
 }) {}
 
 export class RenameTask extends Domain.Command("RenameTask", {
-  target: Schema.String,
   input: { TaskId: Schema.String, title: Schema.String },
   middleware: [Session],
   events: [TaskChanged],
@@ -83,7 +81,6 @@ export class RenameTask extends Domain.Command("RenameTask", {
 }) {}
 
 export class ShareTask extends Domain.Command("ShareTask", {
-  target: Schema.String,
   input: {
     TaskId: Schema.String,
     visibility: Schema.Literals(["private", "everyone", "selected"]),
@@ -95,7 +92,6 @@ export class ShareTask extends Domain.Command("ShareTask", {
 }) {}
 
 export class DeleteTask extends Domain.Command("DeleteTask", {
-  target: Schema.String,
   input: { TaskId: Schema.String },
   middleware: [Session],
   events: [TaskDeleted],
@@ -128,8 +124,9 @@ export class TaskAggregate extends Domain.Aggregate("Task", {
   state: State,
   initial: { task: null },
   commands: [CreateTask, RenameTask, ShareTask, DeleteTask],
+  keyOf: (command) => command.TaskId,
   decide: {
-    CreateTask: Effect.fn(function* (_state, command, context) {
+    CreateTask: Effect.fn(function* (_state, command) {
       const who = yield* Who;
 
       if (command.owner !== who.subject) return yield* new NotOwner();
@@ -137,7 +134,7 @@ export class TaskAggregate extends Domain.Aggregate("Task", {
       return [
         new TaskCreated({
           task: {
-            TaskId: context.id,
+            TaskId: command.TaskId,
             owner: command.owner,
             title: command.title,
             visibility: "private",

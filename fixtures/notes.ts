@@ -1,6 +1,5 @@
 import * as LowAlch from "@lowalch/tanstack-db";
 import {
-  address,
   BookRows,
   Books,
   CreateBook,
@@ -22,7 +21,7 @@ import {
 
 /**
  * The module-level declarations every test reads and writes through. Every command is called with
- * its input only: `NoteRows` declares the target (`[scope, key]` as JSON).
+ * its input only, which names the note it addresses (a create may leave its `NoteId` out).
  */
 export const notes = LowAlch.collection(NoteRows, {
   queries: {
@@ -33,7 +32,7 @@ export const notes = LowAlch.collection(NoteRows, {
     page: LowAlch.read(NotesByTitle).rows((answer) => answer.Items),
   },
   commands: {
-    // The key is a fresh client-generated id.
+    // The key is the input's `NoteId`, else a fresh client-generated id sent as its `NoteId`.
     create: LowAlch.inserts(CreateNote, {
       row: (input, key) => ({
         NoteId: key,
@@ -66,7 +65,7 @@ export const notes = LowAlch.collection(NoteRows, {
   },
 });
 
-/** The second entity: its view declares no target, so its commands address the row key. */
+/** The second entity on the feed. */
 export const books = LowAlch.collection(BookRows, {
   queries: { list: LowAlch.read(Books).all() },
   commands: {
@@ -80,7 +79,5 @@ export const books = LowAlch.collection(BookRows, {
 /** Not an entity: one row per input, no feed. */
 export const stats = LowAlch.query(NoteStats);
 
-/** A command with no rows to edit: its target is declared from its input and the scope. */
-export const touch = LowAlch.command(TouchNote, {
-  target: (input, scope) => address(scope, input.NoteId),
-});
+/** A command with no rows to edit: its input names the note. */
+export const touch = LowAlch.command(TouchNote);

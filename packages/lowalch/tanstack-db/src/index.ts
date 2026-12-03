@@ -45,11 +45,10 @@ export type {
   Addressing,
   Args,
   Collection,
-  CommandOptions,
+  InsertInput,
   InsertOptions,
   UpdateOptions,
   KeyFn,
-  TargetFn,
   CommandSpec,
   Draft,
   QuerySpec,
@@ -75,7 +74,6 @@ export type {
   Paced,
   ReplyOf,
   Settled,
-  TargetOf,
 } from "./command";
 
 export { make, layer, Client, close, activate, current, reload, transient } from "./client";

@@ -17,8 +17,8 @@ import * as LowAlch from "@lowalch/tanstack-db";
 /**
  * A small self-contained Domain for the LowAlch packages' tests: notes and books, per account, on one
  * feed (`NotebookChanges`) written by one projection. Every event carries the whole row after it,
- * so the feed's entries carry rows. A note's aggregate id is `[account, NoteId]` as JSON (not its
- * row key, as an aggregate keyed per scope is); a book's is its row key.
+ * so the feed's entries carry rows. Each command's input names the instance it addresses: a note's
+ * `NoteId`, a book's `BookId` (each aggregate's `keyOf`).
  */
 export const Note = Schema.Struct({
   NoteId: Schema.String,
@@ -29,14 +29,6 @@ export const Note = Schema.Struct({
 });
 
 export type Note = typeof Note.Type;
-
-/** A note aggregate's id: the account and the note's key, as JSON. */
-export const address = (account: string, NoteId: string) => JSON.stringify([account, NoteId]);
-
-const Address = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String]));
-
-/** The note key an aggregate id holds. */
-const noteIdOf = (id: string) => Schema.decodeUnknownSync(Address)(id)[1];
 
 export class NoteCreated extends Domain.Event("NoteCreated", { note: Note }) {}
 
@@ -56,35 +48,35 @@ export class NoteLocked extends Domain.Rejection("NoteLocked", { title: Schema.S
 export class QueryRefused extends Domain.Rejection("QueryRefused") {}
 
 export class CreateNote extends Domain.Command("CreateNote", {
-  target: Schema.String,
-  input: { account: Schema.String, BookId: Schema.String, title: Schema.String },
+  input: {
+    NoteId: Schema.String,
+    account: Schema.String,
+    BookId: Schema.String,
+    title: Schema.String,
+  },
   events: [NoteCreated],
   rejects: [NoteExists],
 }) {}
 
 export class RenameNote extends Domain.Command("RenameNote", {
-  target: Schema.String,
   input: { NoteId: Schema.String, title: Schema.String },
   events: [NoteChanged],
   rejects: [NoteMissing, NoteLocked],
 }) {}
 
 export class MoveNote extends Domain.Command("MoveNote", {
-  target: Schema.String,
   input: { NoteId: Schema.String, BookId: Schema.String },
   events: [NoteChanged],
   rejects: [NoteMissing],
 }) {}
 
 export class PinNote extends Domain.Command("PinNote", {
-  target: Schema.String,
   input: { NoteId: Schema.String, pinned: Schema.Boolean },
   events: [NoteChanged],
   rejects: [NoteMissing],
 }) {}
 
 export class DeleteNote extends Domain.Command("DeleteNote", {
-  target: Schema.String,
   input: { NoteId: Schema.String },
   events: [NoteDeleted],
   rejects: [NoteMissing],
@@ -92,7 +84,6 @@ export class DeleteNote extends Domain.Command("DeleteNote", {
 
 /** Accepted and changes nothing: a command with no rows to edit. */
 export class TouchNote extends Domain.Command("TouchNote", {
-  target: Schema.String,
   input: { NoteId: Schema.String },
   reply: { touched: Schema.Boolean },
 }) {}
@@ -110,12 +101,12 @@ export class NoteAggregate extends Domain.Aggregate("Note", {
   state: NoteState,
   initial: { note: null },
   commands: [CreateNote, RenameNote, MoveNote, PinNote, DeleteNote, TouchNote],
+  keyOf: (command) => command.NoteId,
   decide: {
-    CreateNote: (state, command, { id }) => {
+    CreateNote: (state, command) => {
       if (state.note) return new NoteExists();
 
-      const { account, BookId, title } = command;
-      const NoteId = noteIdOf(id);
+      const { NoteId, account, BookId, title } = command;
 
       return [new NoteCreated({ note: { NoteId, account, BookId, title, pinned: false } })];
     },
@@ -148,7 +139,7 @@ const NotebookChangesBase: ReturnType<
 /** The feed: one stream per account, carrying both entities' rows. */
 export class NotebookChanges extends NotebookChangesBase {}
 
-/** The first entity on the feed: notes, whose commands address `[account, NoteId]`. */
+/** The first entity on the feed: notes. */
 export class NoteRows extends LowAlch.Rows("NoteRows", {
   feed: NotebookChanges,
   row: Note,
@@ -156,7 +147,6 @@ export class NoteRows extends LowAlch.Rows("NoteRows", {
   from: [NoteAggregate],
   scope: ({ event }) =>
     Predicate.isTagged(event, "NoteDeleted") ? event.account : event.note.account,
-  target: (key, scope) => address(scope, key),
   on: {
     NoteCreated: (event) => LowAlch.upserted(event.note),
     NoteChanged: (event) => LowAlch.upserted(event.note),
@@ -164,7 +154,7 @@ export class NoteRows extends LowAlch.Rows("NoteRows", {
   },
 }) {}
 
-/** A book: the second entity, whose commands address its row key (the default target). */
+/** A book: the second entity. */
 export const Book = Schema.Struct({
   BookId: Schema.String,
   account: Schema.String,
@@ -180,13 +170,11 @@ export class BookRenamed extends Domain.Event("BookRenamed", { book: Book }) {}
 export class BookMissing extends Domain.Rejection("BookMissing") {}
 
 export class CreateBook extends Domain.Command("CreateBook", {
-  target: Schema.String,
-  input: { account: Schema.String, name: Schema.String },
+  input: { BookId: Schema.String, account: Schema.String, name: Schema.String },
   events: [BookCreated],
 }) {}
 
 export class RenameBook extends Domain.Command("RenameBook", {
-  target: Schema.String,
   input: { BookId: Schema.String, name: Schema.String },
   events: [BookRenamed],
   rejects: [BookMissing],
@@ -197,9 +185,10 @@ export class BookAggregate extends Domain.Aggregate("Book", {
   state: Schema.Struct({ book: Schema.NullOr(Book) }),
   initial: { book: null },
   commands: [CreateBook, RenameBook],
+  keyOf: (command) => command.BookId,
   decide: {
-    CreateBook: (_state, command, { id }) => [
-      new BookCreated({ book: { BookId: id, account: command.account, name: command.name } }),
+    CreateBook: (_state, { BookId, account, name }) => [
+      new BookCreated({ book: { BookId, account, name } }),
     ],
     RenameBook: (state, command) =>
       Option.match(Option.fromNullishOr(state.book), {
@@ -213,7 +202,7 @@ export class BookAggregate extends Domain.Aggregate("Book", {
   },
 }) {}
 
-/** The second entity on the same feed: no `target`, so a book command addresses its key. */
+/** The second entity on the same feed. */
 export class BookRows extends LowAlch.Rows("BookRows", {
   feed: NotebookChanges,
   row: Book,
@@ -480,7 +469,7 @@ export type Client = Domain.Api.ClientOf<typeof NotesApi>;
  * matters: `cut(error)` fails every open feed (the protocol giving up), `refuse(n, error)` fails
  * the next `n` feed connections, `mute` drops feed entries (a feed that never delivers), `repeat`
  * delivers every entry twice (at-least-once delivery), and `counts` tracks open feeds,
- * connections, cursor reads (`peek`), sent commands and their targets.
+ * connections, cursor reads (`peek`), sent commands and the instance each addressed.
  */
 const faulty = (client: Client) => {
   const cuts = new Set<Deferred.Deferred<never, RpcClientError>>();
@@ -489,10 +478,10 @@ const faulty = (client: Client) => {
   const targets: Array<string> = [];
   const counts = { open: 0, connections: 0, peeks: 0, commands, targets };
 
-  /** Records one sent command and the aggregate it addressed. */
-  const sent = (name: string, target: string) => {
+  /** Records one sent command and the instance its input names (its aggregate's `keyOf`). */
+  const sent = (name: string, id: string) => {
     commands.push(name);
-    targets.push(`${name} ${target}`);
+    targets.push(`${name} ${id}`);
   };
 
   const muted = { on: false };
@@ -555,45 +544,45 @@ const faulty = (client: Client) => {
   const wrapped: Client = {
     ...client,
     NotebookChanges: { ...client.NotebookChanges, events, peek },
-    CreateNote: (target, input, options) => {
-      sent("CreateNote", target);
+    CreateNote: (input, options) => {
+      sent("CreateNote", input.NoteId);
 
-      return guarded(client.CreateNote(target, input, options));
+      return guarded(client.CreateNote(input, options));
     },
-    RenameNote: (target, input, options) => {
-      sent("RenameNote", target);
+    RenameNote: (input, options) => {
+      sent("RenameNote", input.NoteId);
 
-      return guarded(client.RenameNote(target, input, options));
+      return guarded(client.RenameNote(input, options));
     },
-    PinNote: (target, input, options) => {
-      sent("PinNote", target);
+    PinNote: (input, options) => {
+      sent("PinNote", input.NoteId);
 
-      return guarded(client.PinNote(target, input, options));
+      return guarded(client.PinNote(input, options));
     },
-    DeleteNote: (target, input, options) => {
-      sent("DeleteNote", target);
+    DeleteNote: (input, options) => {
+      sent("DeleteNote", input.NoteId);
 
-      return guarded(client.DeleteNote(target, input, options));
+      return guarded(client.DeleteNote(input, options));
     },
-    TouchNote: (target, input, options) => {
-      sent("TouchNote", target);
+    TouchNote: (input, options) => {
+      sent("TouchNote", input.NoteId);
 
-      return guarded(client.TouchNote(target, input, options));
+      return guarded(client.TouchNote(input, options));
     },
-    MoveNote: (target, input, options) => {
-      sent("MoveNote", target);
+    MoveNote: (input, options) => {
+      sent("MoveNote", input.NoteId);
 
-      return guarded(client.MoveNote(target, input, options));
+      return guarded(client.MoveNote(input, options));
     },
-    CreateBook: (target, input, options) => {
-      sent("CreateBook", target);
+    CreateBook: (input, options) => {
+      sent("CreateBook", input.BookId);
 
-      return guarded(client.CreateBook(target, input, options));
+      return guarded(client.CreateBook(input, options));
     },
-    RenameBook: (target, input, options) => {
-      sent("RenameBook", target);
+    RenameBook: (input, options) => {
+      sent("RenameBook", input.BookId);
 
-      return guarded(client.RenameBook(target, input, options));
+      return guarded(client.RenameBook(input, options));
     },
   };
 
@@ -628,7 +617,8 @@ export const transport = () =>
 export type Seed = Omit<Note, "pinned">;
 
 const create = (client: { readonly CreateNote: Client["CreateNote"] }, note: Seed) =>
-  client.CreateNote(address(note.account, note.NoteId), {
+  client.CreateNote({
+    NoteId: note.NoteId,
     account: note.account,
     BookId: note.BookId,
     title: note.title,
@@ -709,8 +699,12 @@ export const host = async (options: { readonly history?: ReadonlyArray<Seed> } =
 
         for (const note of options.history ?? [])
           yield* notes.send(
-            address(note.account, note.NoteId),
-            new CreateNote({ account: note.account, BookId: note.BookId, title: note.title }),
+            new CreateNote({
+              NoteId: note.NoteId,
+              account: note.account,
+              BookId: note.BookId,
+              title: note.title,
+            }),
           );
       }),
     );

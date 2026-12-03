@@ -17,7 +17,6 @@ import {
   type Edit,
   type InputOf as CommandInput,
   type Paced,
-  type TargetOf,
 } from "./command";
 import type * as Rows from "./rows";
 import { keyOf as keyIn, type Answer, type Input, type Row } from "./values";
@@ -179,20 +178,13 @@ export { readBuilder as read };
 /** Reads the key of the row a call addresses from its input. */
 export type KeyFn<C extends Domain.Command.Any> = (input: CommandInput<C>) => string;
 
-/** Gives the aggregate a call addresses, from its input and the client's scope. */
-export type TargetFn<C extends Domain.Command.Any> = (
-  input: CommandInput<C>,
-  scope: string,
-) => TargetOf<C>;
-
 /**
- * How a command finds what it addresses. `key`: the row key, read from the input (by default the
- * input's field named like the row key). `target`: the aggregate, instead of the `Rows` entity's
- * `target` for that key.
+ * How a command finds the row it addresses: `key`, the row key read from the input (by default the
+ * input's field named like the row key). The aggregate instance it addresses is the Domain's to
+ * say: the aggregate's `keyOf` reads it from the same input.
  */
 export type Addressing<C extends Domain.Command.Any> = {
   readonly key?: KeyFn<C>;
-  readonly target?: TargetFn<C>;
 };
 
 /** Whether options declare a function under a name. */
@@ -200,45 +192,37 @@ type Has<O, Name extends string> = O extends { readonly [K in Name]: (...args: n
   ? true
   : false;
 
-/** Type-level only: which of `key` and `target` a declaration gives. */
-type Declares<HasKey extends boolean, HasTarget extends boolean> = {
-  readonly key: HasKey;
-  readonly target: HasTarget;
-};
+/** Type-level only: whether a declaration gives `key`. */
+type Declares<HasKey extends boolean> = { readonly key: HasKey };
 
 /** A declaration's addressing at runtime. */
-type Resolved = {
-  readonly key: Option.Option<(input: Input) => string>;
-  readonly target: Option.Option<(input: Input, scope: string, key: string) => string>;
-};
+type Resolved = { readonly key: Option.Option<(input: Input) => string> };
 
 /** Reads a declaration's addressing options. */
-const addressing = (options: {
-  readonly key?: (input: never) => string;
-  readonly target?: (input: never, scope: string, key: string) => string;
-}): Resolved => ({
+const addressing = (options: { readonly key?: (input: never) => string }): Resolved => ({
   // SAFETY: the options were checked against this command's input when declared.
   key: Option.fromUndefinedOr(options.key as ((input: Input) => string) | undefined),
-  // SAFETY: as above, for the target.
-  target: Option.fromUndefinedOr(
-    options.target as ((input: Input, scope: string, key: string) => string) | undefined,
-  ),
 });
 
-/** The options of `inserts`: the pending row, and optionally its key and target. */
+/**
+ * The options of `inserts`: the pending row, and optionally its key. A call may leave out the
+ * input field named like the row key: it is sent with the created key there, so the aggregate's
+ * `keyOf` can read it.
+ */
 export type InsertOptions<C extends Domain.Command.Any, P extends object> = {
   /** The pending row shown until the feed delivers the server's row; checked against the row. */
   readonly row: (input: CommandInput<C>, key: string) => P;
-  /** The created row's key; by default a fresh client-generated id (`crypto.randomUUID()`). */
+  /**
+   * The created row's key; by default the input's key field, else a fresh client-generated id
+   * (`crypto.randomUUID()`). It reads the input as the call passed it.
+   */
   readonly key?: KeyFn<C>;
-  /** The aggregate the create addresses, instead of the `Rows` entity's `target` for the key. */
-  readonly target?: (input: CommandInput<C>, scope: string, key: string) => TargetOf<C>;
 };
 
 /** A create, as `inserts` declares it. */
-export class Inserts<C extends Domain.Command.Any, P extends object, HasTarget extends boolean> {
+export class Inserts<C extends Domain.Command.Any, P extends object> {
   readonly kind = "inserts";
-  declare readonly "~declares": Declares<true, HasTarget>;
+  declare readonly "~declares": Declares<true>;
 
   constructor(
     readonly command: C,
@@ -274,9 +258,8 @@ export class Keyed<
   C extends Domain.Command.Any,
   Kind extends "updates" | "deletes",
   HasKey extends boolean,
-  HasTarget extends boolean,
 > {
-  declare readonly "~declares": Declares<HasKey, HasTarget>;
+  declare readonly "~declares": Declares<HasKey>;
 
   constructor(
     readonly command: C,
@@ -287,14 +270,9 @@ export class Keyed<
 }
 
 /** A custom edit of the row a call names, as `edits` declares it. */
-export class Edits<
-  C extends Domain.Command.Any,
-  P extends object,
-  HasKey extends boolean,
-  HasTarget extends boolean,
-> {
+export class Edits<C extends Domain.Command.Any, P extends object, HasKey extends boolean> {
   readonly kind = "edits";
-  declare readonly "~declares": Declares<HasKey, HasTarget>;
+  declare readonly "~declares": Declares<HasKey>;
 
   constructor(
     readonly command: C,
@@ -304,13 +282,9 @@ export class Edits<
 }
 
 /** An entity command with no optimistic change, as `sends` declares it. */
-export class Sends<
-  C extends Domain.Command.Any,
-  HasKey extends boolean,
-  HasTarget extends boolean,
-> {
+export class Sends<C extends Domain.Command.Any, HasKey extends boolean> {
   readonly kind = "sends";
-  declare readonly "~declares": Declares<HasKey, HasTarget>;
+  declare readonly "~declares": Declares<HasKey>;
 
   constructor(
     readonly command: C,
@@ -320,8 +294,9 @@ export class Sends<
 
 /**
  * A create: `row` builds the pending row from the input and the created key, shown until the feed
- * delivers the server's row. The key is `key(input)` or a fresh id; the call's transaction holds
- * it (read it with `LowAlch.created(transaction)`).
+ * delivers the server's row. The key is `key(input)`, else the input's key field, else a fresh id,
+ * and the input is sent with it in its key field; the call's transaction holds it (read it with
+ * `LowAlch.created(transaction)`).
  */
 export const inserts = <
   C extends Domain.Command.Any,
@@ -330,7 +305,7 @@ export const inserts = <
 >(
   command: C,
   options: O & InsertOptions<C, P>,
-): Inserts<C, P, Has<O, "target">> => new Inserts(command, options.row, addressing(options));
+): Inserts<C, P> => new Inserts(command, options.row, addressing(options));
 
 /**
  * An update: the input's fields that are row fields replace the row's (or those `fields(input)`
@@ -343,7 +318,7 @@ export const updates = <
 >(
   command: C,
   options?: O & UpdateOptions<C, P>,
-): Keyed<C, "updates", Has<O, "key">, Has<O, "target">> =>
+): Keyed<C, "updates", Has<O, "key">> =>
   new Keyed(command, "updates", addressing(options ?? {}), {
     // SAFETY: the readers were checked against this command's input and row when declared.
     fields: Option.fromUndefinedOr(options?.fields as ((input: Input) => Input) | undefined),
@@ -355,7 +330,7 @@ export const updates = <
 export const deletes = <C extends Domain.Command.Any, const O extends Addressing<C> = {}>(
   command: C,
   options?: O & Addressing<C>,
-): Keyed<C, "deletes", Has<O, "key">, Has<O, "target">> =>
+): Keyed<C, "deletes", Has<O, "key">> =>
   new Keyed(command, "deletes", addressing(options ?? {}));
 
 /** A custom edit: `change` changes a draft of the row (typed from the collection's row). */
@@ -367,17 +342,17 @@ export const edits = <
   command: C,
   options: O &
     Addressing<C> & { readonly change: (draft: Draft<P>, input: CommandInput<C>) => void },
-): Edits<C, P, Has<O, "key">, Has<O, "target">> =>
+): Edits<C, P, Has<O, "key">> =>
   new Edits(command, options.change, addressing(options));
 
 /**
- * An entity command with no optimistic change that needs `key` or `target` (a bare command in
- * `commands` addresses the row its input's key field names, through the entity's `target`).
+ * An entity command with no optimistic change that needs `key` (a bare command in `commands`
+ * addresses the row its input's key field names).
  */
 export const sends = <C extends Domain.Command.Any, const O extends Addressing<C> = {}>(
   command: C,
   options?: O & Addressing<C>,
-): Sends<C, Has<O, "key">, Has<O, "target">> => new Sends(command, addressing(options ?? {}));
+): Sends<C, Has<O, "key">> => new Sends(command, addressing(options ?? {}));
 
 /** What `queries` may hold: a bare query or a declaration from `read`. */
 export type QuerySpec = Domain.Query.Any | ReadDeclaration<Domain.Query.Any, unknown>;
@@ -388,18 +363,18 @@ export type Draft<P> = { -readonly [K in keyof P]: P[K] };
 /**
  * What `commands` may hold for rows `Row`: a bare command (no optimistic change), or one declared
  * with `inserts`, `updates`, `deletes`, `edits` or `sends`. (`any` leaves each command's own input
- * types to its declaration; the row type is checked, and `collection` checks keys and targets.)
+ * types to its declaration; the row type is checked, and `collection` checks keys.)
  */
 export type CommandSpec<Row extends object> =
   | Domain.Command.Any
   // oxlint-disable-next-line typescript/no-explicit-any
-  | Inserts<any, Row, boolean>
+  | Inserts<any, Row>
   // oxlint-disable-next-line typescript/no-explicit-any
-  | Keyed<any, "updates" | "deletes", boolean, boolean>
+  | Keyed<any, "updates" | "deletes", boolean>
   // oxlint-disable-next-line typescript/no-explicit-any
-  | Edits<any, Row, boolean, boolean>
+  | Edits<any, Row, boolean>
   // oxlint-disable-next-line typescript/no-explicit-any
-  | Sends<any, boolean, boolean>;
+  | Sends<any, boolean>;
 
 type QueryOf<S> =
   S extends ReadDeclaration<infer Q, unknown> ? Q : S extends Domain.Query.Any ? S : never;
@@ -417,10 +392,10 @@ type CommandOf<S> = S extends { readonly command: infer C extends Domain.Command
     ? S
     : never;
 
-/** What a command spec declares: a bare command declares neither `key` nor `target`. */
-type DeclaresOf<S> = S extends { readonly "~declares": infer D extends Declares<boolean, boolean> }
+/** What a command spec declares: a bare command declares no `key`. */
+type DeclaresOf<S> = S extends { readonly "~declares": infer D extends Declares<boolean> }
   ? D
-  : Declares<false, false>;
+  : Declares<false>;
 
 /** The row key field of an entity. */
 type KeyFieldOf<R extends Rows.Any> = R["rows"]["key"];
@@ -433,26 +408,14 @@ type HasKeyField<R extends Rows.Any, C extends Domain.Command.Any> =
       : false
     : false;
 
-/**
- * Each command must find its row key (an input field named like the row key, or `key`) and its
- * target (the entity's `target`, when its type is the command's target type, or `target`).
- */
-type CommandCheck<R extends Rows.Any, S> = (DeclaresOf<S>["key"] extends true
+/** Each command must find its row key: an input field named like the row key, or `key`. */
+type CommandCheck<R extends Rows.Any, S> = DeclaresOf<S>["key"] extends true
   ? unknown
   : HasKeyField<R, CommandOf<S>> extends true
     ? unknown
     : {
         readonly "the command's input has no field named like the row key: declare `key`": KeyFieldOf<R>;
-      }) &
-  (DeclaresOf<S>["target"] extends true
-    ? unknown
-    : [R["rows"]["~target"]] extends [TargetOf<CommandOf<S>>]
-      ? unknown
-      : {
-          readonly "the Rows entity's target is not this command's target type: declare `target`": TargetOf<
-            CommandOf<S>
-          >;
-        });
+      };
 
 type CommandChecks<R extends Rows.Any, Commands> = {
   readonly [K in keyof Commands]: CommandCheck<R, Commands[K]>;
@@ -489,14 +452,23 @@ type Checks<R extends Rows.Any, Queries> = {
     : { readonly "query entries are not this entity's rows": Rows.RowOf<R> };
 };
 
+/**
+ * The input of an `inserts` call: the command's input, whose field named like the row key (if it
+ * has one) may be left out, to be filled with the created key.
+ */
+export type InsertInput<C extends Domain.Command.Any, KeyField extends string> =
+  KeyField extends keyof CommandInput<C>
+    ? Omit<CommandInput<C>, KeyField> & { readonly [K in KeyField]?: CommandInput<C>[K] }
+    : CommandInput<C>;
+
 /** A declared entity: one subset accessor per query, one command per command. */
 export type Collection<R extends Rows.Any, Queries, Commands> = {
   readonly [K in keyof Queries]: Subsets<R, QueryOf<Queries[K]>>;
 } & {
-  readonly [K in keyof Commands]: Commands[K] extends Keyed<infer C, "updates", boolean, boolean>
+  readonly [K in keyof Commands]: Commands[K] extends Keyed<infer C, "updates", boolean>
     ? Paced<C>
-    : Commands[K] extends Inserts<infer C, object, boolean>
-      ? Command<C, {}, Created>
+    : Commands[K] extends Inserts<infer C, object>
+      ? Command<C, {}, Created, InsertInput<C, KeyFieldOf<R>>>
       : Command<CommandOf<Commands[K]>>;
 };
 
@@ -592,20 +564,15 @@ const each = (subsets: ReadonlyArray<Subset>, id: string, edit: (subset: Subset)
   return edits;
 };
 
-/** How an entity command finds its row key and target: declared, else from the input and entity. */
+/** How an entity command finds its row key: declared, else from the input. */
 const resolver =
-  (entity: Rows.Any, declared: Resolved, fallback: (input: Input) => string): Edit["resolve"] =>
-  (input, scope, known) => {
+  (declared: Resolved, fallback: (input: Input) => string): Edit["resolve"] =>
+  (input, known) => {
     const key = Option.getOrElse(known, () =>
       Option.match(declared.key, { onSome: (read) => read(input), onNone: () => fallback(input) }),
     );
 
-    const target = Option.match(declared.target, {
-      onSome: (of) => of(input, scope, key),
-      onNone: () => entity.rows.target(key, scope),
-    });
-
-    return { key, target, input };
+    return { key, input };
   };
 
 /** The row key in an input's field named like it; a missing field is a declaration bug. */
@@ -625,7 +592,7 @@ const declaredOf = (spec: CommandSpec<Row>) => {
   )
     return { command: spec.command, declared: spec.addressing };
 
-  const declared: Resolved = { key: Option.none(), target: Option.none() };
+  const declared: Resolved = { key: Option.none() };
 
   return { command: spec, declared };
 };
@@ -635,14 +602,31 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
   const field = entity.rows.key;
   const key = keyOf(entity);
   const { command, declared } = declaredOf(spec);
-  const resolve = resolver(entity, declared, fieldOf(field, command));
+  const resolve = resolver(declared, fieldOf(field, command));
   const base = { entity: Option.some(entity), paced: Option.none(), resolve };
 
-  if (spec instanceof Inserts)
+  if (spec instanceof Inserts) {
+    // The created key goes in the input's key field, when the command has one the call left out.
+    const keyed = fieldsOf(command).includes(field);
+    const created = resolver(declared, (input) => {
+      const given = Predicate.hasProperty(input, field) ? input[field] : undefined;
+
+      if (Predicate.isString(given)) return given;
+
+      return crypto.randomUUID();
+    });
+
     return {
       ...base,
       inserts: true,
-      resolve: resolver(entity, declared, () => crypto.randomUUID()),
+      resolve: (input, known) => {
+        const call = created(input, known);
+
+        if (!keyed || (Predicate.hasProperty(input, field) && input[field] !== undefined))
+          return call;
+
+        return { ...call, input: { ...input, [field]: call.key } };
+      },
       apply: (subsets, call) => {
         // SAFETY: a call's input is this command's input.
         const row = spec.pending(call.input as never, call.key);
@@ -657,6 +641,7 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
         return edits;
       },
     };
+  }
 
   if (spec instanceof Edits)
     return {
@@ -840,61 +825,20 @@ export const query =
     });
   };
 
-/** The one target a singleton aggregate's command can address: its target schema's literal. */
-type LiteralOf<C extends Domain.Command.Any> = C["target"] extends {
-  readonly literal: infer L extends string;
-}
-  ? L
-  : never;
-
 /**
- * The options of `command`. `target` gives the aggregate a call addresses from its input and the
- * client's scope; it is required unless the command's target schema is one literal (a singleton
- * aggregate), which is then the target.
+ * A command with no rows to edit: its transaction settles when the command returns. Its input
+ * names the aggregate instance it addresses (the aggregate's `keyOf` reads it).
  */
-export type CommandOptions<C extends Domain.Command.Any> = [LiteralOf<C>] extends [never]
-  ? [options: { readonly target: TargetFn<C> }]
-  : [options?: { readonly target?: TargetFn<C> }];
-
-/** The literal a target schema accepts, when it accepts exactly one string. */
-const literalOf = (source: Domain.Command.Any): Option.Option<string> => {
-  const schema: object = source.target;
-
-  if (Predicate.hasProperty(schema, "literal") && Predicate.isString(schema.literal))
-    return Option.some(schema.literal);
-
-  return Option.none();
-};
-
-/** A command with no rows to edit: its transaction settles when the command returns. */
-export const command = <C extends Domain.Command.Any>(
-  source: C,
-  ...options: CommandOptions<C>
-): Command<C> => {
-  const declared = Option.fromUndefinedOr(options[0]?.target);
-
-  const target = Option.match(declared, {
-    // SAFETY: the target function was checked against this command's input when declared.
-    onSome: (of): ((input: Input, scope: string) => string) => of as never,
-    onNone: () =>
-      Option.match(literalOf(source), {
-        onSome: (literal) => () => literal,
-        onNone: () => {
-          throw new Error(`${source.tag}: declare \`target\` for LowAlch.command`);
-        },
-      }),
-  });
-
-  return declare(
+export const command = <C extends Domain.Command.Any>(source: C): Command<C> =>
+  declare(
     source,
     {
       entity: Option.none(),
-      resolve: (input, scope) => ({ key: "", target: target(input, scope), input }),
+      resolve: (input) => ({ key: "", input }),
       apply: () => 0,
       paced: Option.none(),
     },
     source.tag,
   );
-};
 
 export type { TaggedFailure };

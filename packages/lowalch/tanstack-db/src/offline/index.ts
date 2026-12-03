@@ -11,7 +11,7 @@
  * const { data } = useLiveQuery((q) => q.from({ status }));
  * ```
  *
- * A call is stored as data (`Call`: the declaration's name, the target, the encoded input and the
+ * A call is stored as data (`Call`: the declaration's name, the encoded input and the
  * `commandId`) in a local collection of this client, `calls`, which is the queue as rows. After a
  * reload the executor restores the rows, and each is sent again with the same `commandId`; its
  * optimistic edit shows again on every subset that loads, until it settles.
@@ -59,8 +59,6 @@ export type Call = {
   readonly name: string;
   /** The Domain command's tag. */
   readonly command: string;
-  /** The aggregate it addresses, from the command's own target. */
-  readonly target: string;
   /** The key of the row it edits (empty for a command with no rows). */
   readonly key: string;
   /** The command's input, encoded by its schema. */
@@ -300,7 +298,7 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
       if (!declared) throw new Error(`LowAlch: no declared command ${name} is loaded yet`);
 
       const input = Schema.decodeUnknownSync(inputOf(declared.command))(stored.input);
-      const call: CallOf = { target: stored.target, key: stored.key, input };
+      const call: CallOf = { key: stored.key, input };
 
       sending.add(stored.commandId);
 
@@ -362,7 +360,7 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
       )(stored.input);
 
       transaction.mutate(() =>
-        declared.edit.apply(subsets, { target: stored.target, key: stored.key, input }),
+        declared.edit.apply(subsets, { key: stored.key, input }),
       );
     } catch {
       // A row the subset no longer has: the call is sent all the same.
@@ -475,7 +473,6 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
       commandId: call.commandId,
       name: call.name,
       command: declared.command.tag,
-      target: call.target,
       key: call.key,
       input: Schema.encodeUnknownSync(inputOf(declared.command))(call.input),
       at: Date.now(),

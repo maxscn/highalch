@@ -7,7 +7,6 @@ import { Machine } from "@highalch/xstate";
 import { mark } from "@lowalch/tanstack-db/xstate";
 import { editor } from "../../../../fixtures/editor";
 import {
-  address,
   DeleteNote,
   NoteAggregate,
   NoteCreated,
@@ -33,9 +32,9 @@ const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", 
 
 const bob: Note = { NoteId: "n2", account: "acc-1", BookId: "b2", title: "Bob", pinned: false };
 
-const n2 = NoteAggregate.ref(address("acc-1", "n2"));
+const n2 = NoteAggregate.ref("n2");
 
-const n1 = NoteAggregate.ref(address("acc-1", "n1"));
+const n1 = NoteAggregate.ref("n1");
 
 const one = notes.get({ NoteId: "n1" });
 

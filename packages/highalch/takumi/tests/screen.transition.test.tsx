@@ -10,7 +10,6 @@ import { editor } from "../../../../fixtures/editor";
 import { css as editorCss, editing, NoteEditor } from "../../../../fixtures/note-editor";
 import { css, NoteList, SuspendingNoteList } from "../../../../fixtures/note-list";
 import {
-  address,
   NoteAggregate,
   NoteCreated,
   NoteLocked,
@@ -48,7 +47,7 @@ const bob: Note = { NoteId: "n2", account: "acc-1", BookId: "b2", title: "Bob", 
 
 const exist = (...seeded: ReadonlyArray<Note>) =>
   seeded.map((note) =>
-    Alchemy.given(NoteAggregate.ref(address(note.account, note.NoteId)), new NoteCreated({ note })),
+    Alchemy.given(NoteAggregate.ref(note.NoteId), new NoteCreated({ note })),
   );
 
 const list = notes.list({ account: "acc-1" });

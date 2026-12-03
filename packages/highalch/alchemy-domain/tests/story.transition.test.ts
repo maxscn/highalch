@@ -16,7 +16,6 @@ import {
   session,
 } from "../../../../fixtures/ledger";
 import {
-  address,
   CreateNote,
   DeleteNote,
   NoteAggregate,
@@ -51,7 +50,7 @@ const bob: Note = { NoteId: "n2", account: "acc-1", BookId: "b2", title: "Bob", 
 
 const eve: Note = { NoteId: "e1", account: "acc-2", BookId: "b1", title: "Eve", pinned: false };
 
-const refOf = (note: Note) => NoteAggregate.ref(address(note.account, note.NoteId));
+const refOf = (note: Note) => NoteAggregate.ref(note.NoteId);
 
 /** History: the notes exist (seeded as committed events, as alchemy's `Story.given` seeds). */
 const exist = (...seeded: ReadonlyArray<Note>) =>
@@ -240,7 +239,7 @@ describe("f(subsets, load) as stories", () => {
       Alchemy.remote(refOf(ada), new RenameNote({ NoteId: "n1", title: "Ada 2" })),
       Alchemy.remote(refOf(bob), new DeleteNote({ NoteId: "n2" })),
       Alchemy.remote(
-        NoteAggregate.ref(address("acc-1", "n3")),
+        NoteAggregate.ref("n3"),
         new CreateNote({ account: "acc-1", BookId: "b1", title: "Cyd" }),
       ),
       Db.then(list, { state: "Loading" }),
@@ -301,7 +300,7 @@ describe("f(ready subsets, another client's change) as stories", () => {
       Story.drop(),
       Db.then(book, { state: "Retrying", fields: { attempt: 2 } }),
       Alchemy.remote(
-        NoteAggregate.ref(address("acc-1", "n4")),
+        NoteAggregate.ref("n4"),
         new CreateNote({ account: "acc-1", BookId: "b1", title: "Dee" }),
       ),
       Db.then(book, [{ NoteId: "n1" }]),
@@ -324,7 +323,7 @@ describe("f(ready subsets, another client's change) as stories", () => {
       Story.as(
         "acc-2",
         Story.remote("rename e1", (api: Client) =>
-          api.RenameNote(address("acc-2", "e1"), { NoteId: "e1", title: "Theirs" }),
+          api.RenameNote({ NoteId: "e1", title: "Theirs" }),
         ),
         Db.then(book, [
           { NoteId: "e1", title: "Theirs" },

@@ -7,7 +7,6 @@ import { Form } from "@highalch/tanstack-form";
 import { Db } from "@highalch/tanstack-db";
 import { ResetOnSubmit } from "@highalch/examples";
 import {
-  address,
   NoteAggregate,
   NoteCreated,
   NotesApi,
@@ -30,7 +29,7 @@ const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", 
 
 const exist = (...seeded: ReadonlyArray<Note>) =>
   seeded.map((note) =>
-    Alchemy.given(NoteAggregate.ref(address(note.account, note.NoteId)), new NoteCreated({ note })),
+    Alchemy.given(NoteAggregate.ref(note.NoteId), new NoteCreated({ note })),
   );
 
 const list = notes.list({ account: "acc-1" });

@@ -1,7 +1,7 @@
 import type { Collection, CollectionOptions, DbClient, NonSingleResult } from "@tanstack/db";
 import { Effect, Layer, Predicate, Schedule } from "effect";
 import * as LowAlch from "@lowalch/tanstack-db";
-import { address, host, NotesApi, type Note } from "./notebook";
+import { host, NotesApi, type Note } from "./notebook";
 
 export type Host = Awaited<ReturnType<typeof host>>;
 
@@ -73,7 +73,8 @@ export const titles = (collection: Collection<Note, string>) =>
 export const seed = async (server: Host, ...notes: ReadonlyArray<Omit<Note, "pinned">>) => {
   for (const note of notes)
     await server.send((client) =>
-      client.CreateNote(address(note.account, note.NoteId), {
+      client.CreateNote({
+        NoteId: note.NoteId,
         account: note.account,
         BookId: note.BookId,
         title: note.title,

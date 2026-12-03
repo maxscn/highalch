@@ -42,7 +42,7 @@ export const bob: Note = {
 /** History: these notes exist before the story starts. */
 export const exist = (...seeded: ReadonlyArray<Note>) =>
   seeded.map((note) =>
-    Alchemy.given(NoteAggregate.ref(address(note.account, note.NoteId)), new NoteCreated({ note })),
+    Alchemy.given(NoteAggregate.ref(note.NoteId), new NoteCreated({ note })),
   );
 
 /** The account's whole list, as the views read it. */

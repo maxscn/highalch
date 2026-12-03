@@ -14,7 +14,6 @@ import { Db } from "@highalch/tanstack-db";
 import { Machine } from "@highalch/xstate";
 import { SwallowedRejection } from "@highalch/examples";
 import {
-  address,
   NoteAggregate,
   NoteCreated,
   NotesApi,
@@ -33,7 +32,7 @@ const story = Story.make(Alchemy.memory({ api: NotesApi, layer: notebook, servic
 
 const ada: Note = { NoteId: "n1", account: "acc-1", BookId: "b1", title: "Ada", pinned: false };
 
-const n1 = NoteAggregate.ref(address("acc-1", "n1"));
+const n1 = NoteAggregate.ref("n1");
 
 const list = notes.list({ account: "acc-1" });
 

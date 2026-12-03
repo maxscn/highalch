@@ -38,9 +38,6 @@ import type { Input, Row as Entity } from "./values";
 
 type Row = object;
 
-/** The target of a Domain command: the id of the aggregate it addresses. */
-export type TargetOf<C extends Domain.Command.Any> = C["target"]["Type"];
-
 /** The input of a Domain command. */
 export type InputOf<C extends Domain.Command.Any> = Omit<InstanceType<C>, "_tag">;
 
@@ -49,18 +46,26 @@ export type ReplyOf<C extends Domain.Command.Any> = C["reply"] extends Schema.To
   ? C["reply"]["Type"]
   : void;
 
+/**
+ * The failures every Api command declares that LowAlch rules out: it sends each call with
+ * `consistency: "eventual"` (it settles through the feed), and with a command id only that call
+ * uses. Either one reaching a call is a bug, so it fails as a `Defect`.
+ */
+type RuledOut = "CommandIdReused" | "ConsistencyTimeout";
+
+const ruledOut: ReadonlySet<string> = new Set<RuledOut>(["CommandIdReused", "ConsistencyTimeout"]);
+
 /** Everything sending a Domain command can fail with, as its Api client declares it. */
 export type ErrorOf<C extends Domain.Command.Any> =
   ReturnType<Domain.Api.CommandClient<C>> extends Effect.Effect<infer _A, infer E, infer _R>
-    ? Extract<E, TaggedFailure>
+    ? Exclude<Extract<E, TaggedFailure>, { readonly _tag: RuledOut }>
     : never;
 
 /**
- * One call of a command as it is sent: the aggregate it addresses and its input. Plain,
- * serialisable data. Call sites pass only the input; the target is resolved from declarations.
+ * One call of a command as it is sent: its input, which names the aggregate instance it addresses
+ * (the aggregate's `keyOf` reads it). Plain, serialisable data.
  */
 export type Call<C extends Domain.Command.Any> = {
-  readonly target: TargetOf<C>;
   readonly input: InputOf<C>;
 };
 
@@ -119,10 +124,10 @@ export type Edit = {
   readonly entity: Option.Option<Rows.Any>;
   readonly inserts?: boolean;
   /**
-   * Resolves one call from its input in a client's scope: the key of the row it addresses (`known`
-   * when it is already chosen, e.g. a create replayed by `mutationFn`) and the aggregate target.
+   * Resolves one call from its input: the key of the row it addresses (`known` when it is already
+   * chosen, e.g. a create replayed by `mutationFn`) and the input it sends.
    */
-  readonly resolve: (input: Input, scope: string, known: Option.Option<string>) => CallOf;
+  readonly resolve: (input: Input, known: Option.Option<string>) => CallOf;
   /** Applies the call to the ready subsets; returns how many edits it made. */
   readonly apply: (subsets: ReadonlyArray<Subset>, call: CallOf) => number;
   /** For `updates`: the input a paced call sends for a merged row. */
@@ -131,13 +136,19 @@ export type Edit = {
 
 /** A resolved call, as the runtime handles it: what is sent, and the row key it addresses. */
 export type CallOf = {
-  readonly target: string;
   readonly input: Input;
   /** The key of the row the call addresses (empty for a command with no rows). */
   readonly key: string;
 };
 
 const none = () => {};
+
+/** A failure LowAlch rules out, as the `Defect` it is; any other failure as it is. */
+const ruled = (name: string, error: TaggedFailure): TaggedFailure | Defect => {
+  if (!ruledOut.has(error._tag)) return error;
+
+  return new Defect({ name, cause: Cause.fail(error) });
+};
 
 const typed = (error: unknown): error is TaggedFailure =>
   !(error instanceof Defect) && Predicate.hasProperty(error, "_tag");
@@ -162,7 +173,9 @@ export const persist = <A>(
 
       return yield* Effect.gen(function* () {
         const answer = yield* connection.awaitReply(
-          connection.command(command.tag, call.target, call.input, { commandId }),
+          connection
+            .command(command.tag, call.input, { commandId, consistency: "eventual" })
+            .pipe(Effect.catch((error) => Effect.fail(ruled(command.tag, error)))),
         );
 
         if (Option.isNone(answer)) return Option.none<Settled<A>>();
@@ -313,8 +326,12 @@ const predict = (
   let state = aggregate.definition.initial;
   if (row) state = entity.rows.state(row);
 
-  const prediction = Aggregate.predict(aggregate, state, new command(call.input), {
-    id: call.target,
+  const instance = new command(call.input);
+  // The instance the server routes the command to: the aggregate's `keyOf` of its input.
+  const id = Aggregate.targetOf(aggregate, instance);
+  if (id === undefined) return;
+
+  const prediction = Aggregate.predict(aggregate, state, instance, {
     now: DateTime.makeUnsafe(connection.clock.currentTimeMillisUnsafe()),
     commandId,
     context: connection.context,
@@ -322,7 +339,7 @@ const predict = (
   if (prediction._tag === "Rejected") return prediction;
   if (prediction._tag === "Unpredictable") return;
 
-  const source = Aggregate.makeRef(aggregate, call.target);
+  const source = Aggregate.makeRef(aggregate, id);
   const field = entity.rows.key;
   const changes = prediction.events.flatMap((event, index) =>
     entity.writer.changes(aggregate.aggregateName, {
@@ -383,7 +400,7 @@ const start = <A, E extends TaggedFailure>(
 ) => {
   const connection = connectionOf(db);
   const call = Option.liftPredicate(connection, (client) => !client.closingOrClosed).pipe(
-    Option.map(({ scope }) => edit.resolve(input, scope, Option.none())),
+    Option.map(() => edit.resolve(input, Option.none())),
     Option.getOrUndefined,
   );
   let value: Option.Option<Settled<A>> = Option.none();
@@ -495,19 +512,20 @@ const rejectClosed = (connection: Connection, transaction: Transaction | undefin
 
 /**
  * A command's calls, as a callable that returns TanStack DB's native transaction. Calls take only
- * the command's input: the target comes from the declaration.
+ * the command's input (`I`: an `inserts` call may leave out the created row's key field).
  */
 export type Command<
   C extends Domain.Command.Any,
   Extra = {},
   T extends Transaction = Transaction,
+  I = InputOf<C>,
 > = Extra & {
   /**
    * Applies the optimistic edit and sends the command; returns the transaction, which settles
    * when the feed delivered the change and rejects `when("settled")` with a typed rejection.
    */
   <const K extends string = never, H extends Handlers<ErrorOf<C>, K> = Handlers<ErrorOf<C>, K>>(
-    input: InputOf<C>,
+    input: I,
     callbacks?: Callbacks<ReplyOf<C>, ErrorOf<C>, K, H>,
   ): T;
   /** The command with a client and default reactions. */
@@ -518,21 +536,21 @@ export type Command<
     readonly client?: DbClient;
     readonly onCommitted?: (value: Settled<ReplyOf<C>>) => void;
     readonly onRejected?: Checked<ErrorOf<C>, K> & H;
-  }) => Command<C, Extra, T>;
+  }) => Command<C, Extra, T, I>;
   /** The call as an Effect with the command's typed error channel. */
-  readonly effect: (input: InputOf<C>) => Effect.Effect<Settled<ReplyOf<C>>, ErrorOf<C>>;
+  readonly effect: (input: I) => Effect.Effect<Settled<ReplyOf<C>>, ErrorOf<C>>;
   /**
    * The call's outcome as a promise of a value for `match`, to await in code that is not an
    * Effect (a React transition, a form's submit). It never rejects for a typed error; a defect
    * rejects, as does a call on a closing or closed client. The optimistic edit is applied before
    * it returns.
    */
-  readonly result: (input: InputOf<C>) => Promise<Settled<ReplyOf<C>> | ErrorOf<C>>;
+  readonly result: (input: I) => Promise<Settled<ReplyOf<C>> | ErrorOf<C>>;
   /**
    * `onMutate` and `mutationFn` for TanStack DB's `createOptimisticAction`. The transaction's
    * `metadata` holds the addressed row's key, as for a direct call.
    */
-  readonly options: CreateOptimisticActionsOptions<InputOf<C>>;
+  readonly options: CreateOptimisticActionsOptions<I>;
 };
 
 /** A command whose calls can be paced: `usePacedMutations` merges calls into one transaction. */
@@ -588,7 +606,7 @@ export const make = <C extends Domain.Command.Any>(
 
       if (rejectClosed(connection, active)) return;
 
-      const call = edit.resolve(input, connection.scope, Option.none());
+      const call = edit.resolve(input, Option.none());
 
       // `mutationFn` replays the call with the same key (a create's key is chosen here).
       if (active) active.metadata[createdKey] = call.key;
@@ -624,7 +642,7 @@ export const make = <C extends Domain.Command.Any>(
       const connection = connectionOf(clientOf());
       const key = params.transaction.metadata[createdKey];
       const known = Option.liftPredicate(key, Predicate.isString);
-      const call = edit.resolve(input, connection.scope, known);
+      const call = edit.resolve(input, known);
 
       return connection.runMutation(
         send<A>(connection, command, edit, call, params.transaction.id),
@@ -664,8 +682,8 @@ export const make = <C extends Domain.Command.Any>(
 };
 
 /**
- * The paced variant of an `updates` command. Each call resolves its row key and target as a direct
- * call does; the merged transaction sends one command per row, to the target its calls resolved.
+ * The paced variant of an `updates` command. Each call resolves its row key as a direct call does;
+ * the merged transaction sends one command per row, its input built from the merged row.
  */
 const pace = <C extends Domain.Command.Any>(
   command: C,
@@ -673,8 +691,6 @@ const pace = <C extends Domain.Command.Any>(
   inputOf: (row: Entity) => Input,
   clientOf: () => DbClient,
 ): Omit<PacedMutationsConfig<InputOf<C>>, "strategy"> => {
-  const targets = new WeakMap<Transaction, Map<string, string>>();
-
   return {
     onMutate: (input) => {
       const connection = connectionOf(clientOf());
@@ -683,14 +699,7 @@ const pace = <C extends Domain.Command.Any>(
 
       if (rejectClosed(connection, transaction)) return;
 
-      const call = edit.resolve(input, connection.scope, Option.none());
-
-      if (transaction) {
-        const addressed = targets.get(transaction) ?? new Map<string, string>();
-
-        addressed.set(call.key, call.target);
-        targets.set(transaction, addressed);
-      }
+      const call = edit.resolve(input, Option.none());
 
       Option.map(edit.entity, (entity) => edit.apply(connection.ready(entity.entityName), call));
 
@@ -699,9 +708,6 @@ const pace = <C extends Domain.Command.Any>(
     mutationFn: ({ transaction }) => {
       const connection = connectionOf(clientOf());
       const rows = new Map<string, Row>();
-      const addressed = targets.get(transaction);
-
-      targets.delete(transaction);
 
       // Only the fields the merged calls changed are sent, with the row's key.
       const field = Option.match(edit.entity, {
@@ -719,13 +725,9 @@ const pace = <C extends Domain.Command.Any>(
       return connection.runMutation(
         Effect.all(
           [...rows].map(([key, row]) => {
-            const input = inputOf(row);
-            const resolved = edit.resolve(input, connection.scope, Option.some(key));
-            const target = addressed?.get(key) ?? resolved.target;
+            const resolved = edit.resolve(inputOf(row), Option.some(key));
 
-            return Effect.exit(
-              send(connection, command, edit, { ...resolved, target }, `${transaction.id}:${key}`),
-            );
+            return Effect.exit(send(connection, command, edit, resolved, `${transaction.id}:${key}`));
           }),
           { concurrency: "unbounded" },
         ).pipe(Effect.flatMap((exits) => Effect.all(exits))),

@@ -9,8 +9,9 @@ import * as LowAlch from "@lowalch/tanstack-db";
  * A Domain whose writes settle later, as writes through a policy do: a command records a decision
  * (`EntryRecorded`, before anything is stored), a policy persists it to the store and settles the
  * entry under its own command id (`settle:<command id>`). Only the settled fact reaches the row
- * feed, with the original command as its `cause`. Command inputs nest the row fields in `value`,
- * and the list query wraps its rows in `{ Items, Count }`. The feed is guarded: a reader (the
+ * feed, with the original command as its `cause`. Command inputs nest the row fields in `value`
+ * (its `EntryId` names the instance), and the list query wraps its rows in `{ Items, Count }`. An
+ * entry's account is given when it is first saved, and kept by the aggregate. The feed is guarded: a reader (the
  * `ReadSession` middleware provides who) reads only its own account's feed.
  */
 export const Entry = Schema.Struct({
@@ -20,12 +21,6 @@ export const Entry = Schema.Struct({
 });
 
 export type Entry = typeof Entry.Type;
-
-const Address = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String]));
-
-/** An entry aggregate's id: the account and the entry's key, as JSON. */
-export const address = (account: string, EntryId: string) =>
-  Schema.encodeSync(Address)([account, EntryId]);
 
 export class EntryRecorded extends Domain.Event("EntryRecorded", {
   requestId: Schema.String,
@@ -45,53 +40,61 @@ export class EntrySettled extends Domain.Event("EntrySettled", Settlement) {}
 export class EntryEmpty extends Domain.Rejection("EntryEmpty") {}
 
 export class SaveEntry extends Domain.Command("SaveEntry", {
-  target: Schema.String,
   input: {
-    value: Schema.Struct({ EntryId: Schema.optionalKey(Schema.String), text: Schema.String }),
+    value: Schema.Struct({ EntryId: Schema.String, text: Schema.String }),
+    /** The account of a new entry; an existing entry keeps its own. */
+    account: Schema.optionalKey(Schema.String),
   },
   events: [EntryRecorded],
   rejects: [EntryEmpty],
 }) {}
 
 export class DropEntry extends Domain.Command("DropEntry", {
-  target: Schema.String,
   input: { value: Schema.Struct({ EntryId: Schema.String }) },
   events: [EntryRecorded],
 }) {}
 
 export class SettleEntry extends Domain.Command("SettleEntry", {
-  target: Schema.String,
   input: Settlement,
   events: [EntrySettled],
 }) {}
 
-const recorded = (id: string, context: DecideContext<string>, text: string, remove: boolean) => {
-  const [account, EntryId] = Schema.decodeUnknownSync(Address)(id);
+const State = Schema.Struct({ text: Schema.NullOr(Schema.String), account: Schema.String });
 
-  return [
-    new EntryRecorded({
-      requestId: context.commandId,
-      entry: { EntryId, account, text },
-      remove,
-    }),
-  ];
-};
+const recorded = (
+  state: typeof State.Type,
+  context: DecideContext<string>,
+  text: string,
+  remove: boolean,
+) => [
+  new EntryRecorded({
+    requestId: context.commandId,
+    entry: { EntryId: context.id, account: state.account, text },
+    remove,
+  }),
+];
 
 export class Ledger extends Domain.Aggregate("Ledger", {
   id: Schema.String,
-  state: Schema.Struct({ text: Schema.NullOr(Schema.String) }),
-  initial: { text: null },
+  state: State,
+  initial: { text: null, account: "" },
   commands: [SaveEntry, DropEntry, SettleEntry],
+  keyOf: (command) => {
+    if (command._tag === "SettleEntry") return command.entry.EntryId;
+
+    return command.value.EntryId;
+  },
   decide: {
-    SaveEntry: (_state, command, context) =>
+    SaveEntry: (state, command, context) =>
       Option.match(
         Option.liftPredicate(command.value.text, (text) => text.length > 0),
         {
           onNone: () => new EntryEmpty(),
-          onSome: (text) => recorded(context.id, context, text, false),
+          onSome: (text) =>
+            recorded({ ...state, account: command.account ?? state.account }, context, text, false),
         },
       ),
-    DropEntry: (state, _command, context) => recorded(context.id, context, state.text ?? "", true),
+    DropEntry: (state, _command, context) => recorded(state, context, state.text ?? "", true),
     SettleEntry: (_state, command) => [
       new EntrySettled({
         requestId: command.requestId,
@@ -102,7 +105,7 @@ export class Ledger extends Domain.Aggregate("Ledger", {
     ],
   },
   evolve: {
-    EntryRecorded: (_state, event) => ({ text: event.entry.text }),
+    EntryRecorded: (_state, event) => ({ text: event.entry.text, account: event.entry.account }),
     EntrySettled: (state) => state,
   },
 }) {}
@@ -146,7 +149,6 @@ export class EntryRows extends LowAlch.Rows("EntryRows", {
   key: "EntryId",
   from: [Ledger],
   scope: ({ event }) => event.entry.account,
-  target: (key, scope) => address(scope, key),
   cause: (event) => event.requestId,
   on: {
     EntrySettled: (event) => {
@@ -187,7 +189,7 @@ const PersistLive = Persist.toLayer(
     const store = yield* EntryStore;
     const ledger = yield* Ledger;
 
-    return ({ event, source }) =>
+    return ({ event }) =>
       Effect.gen(function* () {
         yield* store.gate;
 
@@ -198,7 +200,6 @@ const PersistLive = Persist.toLayer(
 
         yield* ledger
           .send(
-            source.id,
             new SettleEntry({
               requestId: event.requestId,
               entry: event.entry,
@@ -253,9 +254,11 @@ export const entries = LowAlch.collection(EntryRows, {
   },
   commands: {
     save: LowAlch.updates(SaveEntry, {
-      key: (input) => input.value.EntryId ?? "",
+      key: (input) => input.value.EntryId,
       fields: (input) => input.value,
-      input: (row: Partial<Entry>) => ({ value: { EntryId: row.EntryId, text: row.text ?? "" } }),
+      input: (row: Partial<Entry>) => ({
+        value: { EntryId: row.EntryId ?? "", text: row.text ?? "" },
+      }),
     }),
     drop: LowAlch.deletes(DropEntry, { key: (input) => input.value.EntryId }),
   },
@@ -312,7 +315,10 @@ export const host = async () => {
   const seed = async (...rows: ReadonlyArray<Entry>) => {
     for (const row of rows)
       await runtime.runPromise(
-        api.SaveEntry(address(row.account, row.EntryId), { value: { text: row.text } }),
+        api.SaveEntry({
+          account: row.account,
+          value: { EntryId: row.EntryId, text: row.text },
+        }),
       );
 
     for (
