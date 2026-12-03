@@ -98,19 +98,19 @@ refused (it has no clients, clock or rules).
 Story steps (`Story.*`, from `@highalch/story`): the transport and time; and the Domain's
 (`Alchemy.*`, from `@highalch/alchemy-domain`). All but `flatten`/`staged` need a host:
 
-| Step                                                               | What it does                                                                                                   |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `Alchemy.given(ref, ...events)`                                    | history: events committed on an aggregate (seeded as alchemy's `Story.given` seeds them; projections see them) |
-| `Alchemy.remote(ref, command)` / `remote(label, (api) => eff)`     | another client writes: a command to an aggregate, or any call of the scope's client; it must be accepted       |
-| `Alchemy.from(Story.given(...))` / `Alchemy.from(Story.when(...))` | alchemy's own `Given`/`When` step values (its `Story`), run on the story's host                                |
-| `drop(error?)` / `resume()`                                        | the feed fails (reconnecting fails too) / connects again: its retries run now                                  |
-| `mute(on?)`                                                        | the feed stays connected and delivers nothing (what it drops is lost to that connection)                       |
-| `fail(name, error, times?)` / `recover(name)`                      | a query or command fails with a typed error / answers again                                                    |
-| `hold()` / `release()`                                             | queries answer with what they saw when asked, but only at `release` (a write racing a load)                    |
-| `advance(ms)`                                                      | time passes on the story's clock: retries, reload debounces and settle timeouts due within `ms` fire, in order |
-| `settle()` / `idle()`                                              | wait until nothing more happens by itself / until every command ended                                          |
-| `check(label, (world) => ...)`                                     | anything else of the Domain: the host's services, a scope's wire (`world.wire().sent`, `.asked`)               |
-| `as(scope, ...steps)`                                              | the steps act as the client of another scope (two accounts in one story; a machine started inside runs there)  |
+| Step                                                               | What it does                                                                                                            |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `Alchemy.given(ref, ...events)`                                    | history: events committed on an aggregate (seeded as alchemy's `Story.given` seeds them; projections see them)          |
+| `Alchemy.remote(command)` / `remote(label, (api) => eff)`          | another client writes: a command (its input names the instance), or any call of the scope's client; it must be accepted |
+| `Alchemy.from(Story.given(...))` / `Alchemy.from(Story.when(...))` | alchemy's own `Given`/`When` step values (its `Story`), run on the story's host                                         |
+| `drop(error?)` / `resume()`                                        | the feed fails (reconnecting fails too) / connects again: its retries run now                                           |
+| `mute(on?)`                                                        | the feed stays connected and delivers nothing (what it drops is lost to that connection)                                |
+| `fail(name, error, times?)` / `recover(name)`                      | a query or command fails with a typed error / answers again                                                             |
+| `hold()` / `release()`                                             | queries answer with what they saw when asked, but only at `release` (a write racing a load)                             |
+| `advance(ms)`                                                      | time passes on the story's clock: retries, reload debounces and settle timeouts due within `ms` fire, in order          |
+| `settle()` / `idle()`                                              | wait until nothing more happens by itself / until every command ended                                                   |
+| `check(label, (world) => ...)`                                     | anything else of the Domain: the host's services, a scope's wire (`world.wire().sent`, `.asked`)                        |
+| `as(scope, ...steps)`                                              | the steps act as the client of another scope (two accounts in one story; a machine started inside runs there)           |
 
 Data steps (`Db.*`, from `@highalch/tanstack-db`): what a client's sources show and the
 commands it runs:
@@ -174,7 +174,7 @@ nothing switches modes silently.
 story(
   Alchemy.given(n1, new NoteCreated({ note: ada })),
   Db.open(one),
-  Alchemy.remote(n1, new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
+  Alchemy.remote(new RenameNote({ NoteId: "n1", title: "Ada (theirs)" })),
   // A draft editor, stepped purely, beside the data: what would it save?
   Machine.given(editor, { input: { NoteId: "n1" } }, { name: "draft" }),
   Machine.when(async (read) => ({

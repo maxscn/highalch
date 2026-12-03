@@ -47,7 +47,6 @@ export class NoteRows extends LowAlch.Rows("NoteRows", {
   from: [NoteAggregate],
   scope: ({ event }) =>
     Predicate.isTagged(event, "NoteDeleted") ? event.account : event.note.account,
-  target: (key, scope) => JSON.stringify([scope, key]), // the aggregate a row's commands address
   on: {
     NoteCreated: (event) => LowAlch.upserted(event.note),
     NoteChanged: (event) => LowAlch.upserted(event.note),
