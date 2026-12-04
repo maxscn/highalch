@@ -5,22 +5,23 @@
  *
  * ```ts
  * import * as LowAlch from "@lowalch/tanstack-db";
- * import { offline, status } from "@lowalch/tanstack-db/offline";
+ * import { offline, restored, status } from "@lowalch/tanstack-db/offline";
  *
  * const db = LowAlch.make({ api, layer, scope, offline: offline() });
  * const { data } = useLiveQuery((q) => q.from({ status }));
+ * restored(db, (call, settled) => void settled.catch((error) => report(call, error)));
  * ```
  *
  * A call is stored as data (`Call`: the declaration's name, the encoded input and the
  * `commandId`) in a local collection of this client, `calls`, which is the queue as rows. After a
  * reload the executor restores the rows, and each is sent again with the same `commandId`; its
- * optimistic edit shows again on every subset that loads, until it settles.
+ * optimistic edit shows again on every subset that loads, until it settles. `restored` gives each
+ * restored call with a promise that settles as the original call's transaction would have.
  */
 import type * as Domain from "@alchemy.run/domain";
 import {
   collectionOptions,
   localOnlyCollectionOptions,
-  type Collection,
   type DbClient,
   type SyncConfig,
   type Transaction,
@@ -36,7 +37,7 @@ import {
   type OnlineDetector,
   type StorageAdapter,
 } from "@tanstack/offline-transactions";
-import { Cause, Exit, Option, Predicate, Schema } from "effect";
+import { Cause, Effect, Exit, Option, Predicate, Schema } from "effect";
 import {
   closedClientError,
   connectionOf,
@@ -66,9 +67,6 @@ export type Call = {
   /** When it was called (milliseconds). */
   readonly at: number;
 };
-
-/** A queued call that was rejected for good, with the original error. */
-export type Rejection = Call & { readonly error: TaggedFailure | Defect };
 
 /** What a client's queue is doing. One row, under the key `"status"`. */
 export type Status = {
@@ -103,11 +101,14 @@ type Waiter = {
   readonly reject: (error: unknown) => void;
 };
 
-/** A client's running queue: what the descriptors below read. */
+/** Receives a restored call and what it settles with (see `restored`). */
+type Listener = (call: Call, settled: Promise<unknown>) => void;
+
+/** A client's running queue: what the descriptors and `restored` below read. */
 type Running = {
   readonly status: () => Status;
   readonly watch: (listener: () => void) => () => void;
-  readonly rejections: () => Collection<Rejection, string>;
+  readonly restored: (listener: Listener) => () => void;
 };
 
 const running = new WeakMap<Connection, Running>();
@@ -136,19 +137,6 @@ export const calls = collectionOptions(callsId, (_db: DbClient) =>
     getKey: (call) => call.commandId,
     // A queued row is only ever optimistic: it leaves with its transaction.
     onInsert: async () => {},
-  }),
-);
-
-const rejectedId = "@lowalch/tanstack-db/offline/rejected";
-
-/**
- * The calls of a client that were rejected for good while replayed, with their original errors:
- * after a reload no transaction is left to reject. Delete a row to dismiss it.
- */
-export const rejected = collectionOptions(rejectedId, (_db: DbClient) =>
-  localOnlyCollectionOptions<Rejection, string>({
-    id: rejectedId,
-    getKey: (call) => call.commandId,
   }),
 );
 
@@ -218,6 +206,25 @@ const electionOf = (scope: string): LeaderElection | undefined => {
   return undefined;
 };
 
+/**
+ * The calls this client restored from storage after a reload, each with a promise that settles as
+ * the original call's transaction would have: it resolves when the replay settled on the server,
+ * and rejects with the original typed rejection (or `LowAlch.Defect`) when it was rejected for
+ * good. A transport failure is retried, so it never rejects one. A call still waiting when the
+ * client closes rejects with the closed client's error, and stays stored for the next client.
+ *
+ * `listener` receives every call this client restored so far, settled or not, and then each one
+ * restored later, until the returned function is called. Restoration happens after the client is
+ * made (the executor reads storage first) and again when this tab takes over as the leader, so
+ * subscribe where the client is made.
+ *
+ * ```ts
+ * restored(db, (call, settled) => void settled.catch((error) => toast.failed(call.command, error)));
+ * ```
+ */
+export const restored = (db: DbClient, listener: Listener): (() => void) =>
+  runningOf(db).restored(listener);
+
 /** A failure only a later attempt can resolve: the transport, or a declaration not loaded yet. */
 const transient = (error: TaggedFailure | Defect) => Predicate.isTagged(error, "RpcClientError");
 
@@ -228,6 +235,11 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
   const final = new WeakSet<object>();
   /** Calls restored from storage, still queued: shown on every subset that loads. */
   const restored = new Map<string, Call>();
+  /** Every call restored so far, with its waiter's promise, in the order restored, for `restored`. */
+  const restorations: Array<readonly [Call, Promise<unknown>]> = [];
+  /** Their `commandId`s: a call is reported once, even if its row is seen again. */
+  const reported = new Set<string>();
+  const onRestored = new Set<Listener>();
   const sending = new Set<string>();
   const listeners = new Set<() => void>();
   let executor: Option.Option<OfflineExecutor> = Option.none();
@@ -333,8 +345,6 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
       reached = true;
       final.add(error);
 
-      if (restored.has(stored.commandId)) db.collection(rejected).insert({ ...stored, error });
-
       settle(stored.commandId, Exit.fail(error));
       changed();
 
@@ -389,7 +399,23 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
     for (const stored of queue.values())
       if (!waiters.has(stored.commandId) && !sending.has(stored.commandId)) {
         restored.set(stored.commandId, stored);
-        waiterOf(stored.commandId);
+
+        const { promise } = waiterOf(stored.commandId);
+
+        if (!reported.has(stored.commandId)) {
+          reported.add(stored.commandId);
+          restorations.push([stored, promise]);
+
+          for (const listener of onRestored)
+            try {
+              listener(stored, promise);
+            } catch (cause) {
+              // A listener that throws is the consumer's bug: log it, and restore the call anyway.
+              Effect.runFork(
+                Effect.logError("LowAlch: a `restored` listener threw", Cause.die(cause)),
+              );
+            }
+        }
 
         Option.map(declaredAs(stored.name), (declared) =>
           Option.map(declared.edit.entity, (entity) =>
@@ -499,7 +525,13 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
 
       return () => listeners.delete(listener);
     },
-    rejections: () => db.collection(rejected),
+    restored: (listener) => {
+      onRestored.add(listener);
+
+      for (const [call, settled] of restorations) listener(call, settled);
+
+      return () => onRestored.delete(listener);
+    },
   });
 
   return {

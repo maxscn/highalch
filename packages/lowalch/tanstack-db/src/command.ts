@@ -297,7 +297,7 @@ const react = <A, E extends TaggedFailure>(
       Option.map(Cause.findErrorOption(cause), (error) => {
         const handlers = options.onRejected;
 
-        if (handlers && (handlers[error._tag] || handlers["orElse"])) handle(error, handlers);
+        if (handlers) handle(error, handlers);
       }),
   });
 
