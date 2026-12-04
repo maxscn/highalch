@@ -3,6 +3,7 @@ import * as Story from "@highalch/story";
 import { Alchemy } from "@highalch/alchemy-domain";
 import { Db } from "@highalch/tanstack-db";
 import { Offline } from "@highalch/tanstack-offline";
+import { rejected } from "@lowalch/tanstack-db/offline";
 import {
   NoteAggregate,
   NoteCreated,
@@ -30,6 +31,17 @@ const exists = Alchemy.given(NoteAggregate.ref(ada.NoteId), new NoteCreated({ no
 
 const one = notes.get({ NoteId: "n1" });
 
+/** What the queue keeps of a rename to "locked" rejected for good. */
+const lockedRename = { command: "RenameNote", key: "n1" };
+
+/** A rename whose own `onRejected` handles NoteLocked: the UI showed it where it was made. */
+const handledRename = Db.when("rename handled by its onRejected", ({ client }) =>
+  notes.rename.with({ client })(
+    { NoteId: "n1", title: "locked" },
+    { onRejected: { NoteLocked: () => {}, orElse: () => {} } },
+  ),
+);
+
 describe("f(client with a durable queue, network) as stories", () => {
   it("f(online, rename) → the same story as without a queue: pending, then Committed", async () => {
     await story(
@@ -55,7 +67,7 @@ describe("f(client with a durable queue, network) as stories", () => {
     );
   });
 
-  it("f(queued rename, typed rejection once online) → rolled back with the original NoteLocked", async () => {
+  it("f(queued rename, typed rejection once online) → rolled back with the original NoteLocked, and kept in rejected", async () => {
     await story(
       exists,
       Db.then(one, [{ title: "Ada" }]),
@@ -65,6 +77,42 @@ describe("f(client with a durable queue, network) as stories", () => {
       Offline.up(),
       Db.rejected(new NoteLocked({ title: "locked" })),
       Db.then(one, [{ title: "Ada", $hasPendingWrites: false }]),
+      // Made in this session, it is kept with its error all the same.
+      Db.then(rejected, [lockedRename]),
+    );
+  });
+
+  it("f(queued rename whose onRejected handles NoteLocked, rejected once online) → not kept in rejected", async () => {
+    await story(
+      exists,
+      Db.then(one, [{ title: "Ada" }]),
+      Offline.down(),
+      handledRename,
+      Db.then(one, [{ title: "locked", $hasPendingWrites: true }]),
+      Offline.up(),
+      Db.rejected(new NoteLocked({ title: "locked" })),
+      Db.then(one, [{ title: "Ada", $hasPendingWrites: false }]),
+      Db.then(rejected, []),
+    );
+  });
+
+  it("f(online, rename rejected) → stored and sent at once, and kept in rejected", async () => {
+    await story(
+      exists,
+      Db.then(one, [{ title: "Ada" }]),
+      Db.when(notes.rename, { NoteId: "n1", title: "locked" }),
+      Db.rejected(new NoteLocked({ title: "locked" })),
+      Db.then(rejected, [lockedRename]),
+    );
+  });
+
+  it("f(online, rename rejected, its onRejected handles it) → not kept in rejected", async () => {
+    await story(
+      exists,
+      Db.then(one, [{ title: "Ada" }]),
+      handledRename,
+      Db.rejected(new NoteLocked({ title: "locked" })),
+      Db.then(rejected, []),
     );
   });
 
@@ -85,7 +133,7 @@ describe("f(client with a durable queue, network) as stories", () => {
     );
   });
 
-  it("f(queued rename, restart, typed rejection on replay) → the row is the server's again", async () => {
+  it("f(queued rename, restart, typed rejection on replay) → the row is the server's again, and kept in rejected", async () => {
     await story(
       exists,
       Db.then(one, [{ title: "Ada" }]),
@@ -96,6 +144,8 @@ describe("f(client with a durable queue, network) as stories", () => {
       Offline.up(),
       Db.rejected(new NoteLocked({ title: "locked" })),
       Db.then(one, [{ title: "Ada", $hasPendingWrites: false }]),
+      // No transaction is left to reject: the queue keeps it with its error.
+      Db.then(rejected, [lockedRename]),
     );
   });
 

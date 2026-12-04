@@ -19,7 +19,7 @@ import {
   Predicate,
   type Schema,
 } from "effect";
-import { handle, type Checked, type Handlers } from "./match";
+import { handle, handles, type Checked, type Handlers } from "./match";
 import { Defect, type TaggedFailure } from "./state";
 import {
   Client,
@@ -31,6 +31,7 @@ import {
   waitKind,
   withEndpointFiber,
   type Connection,
+  type Handled,
 } from "./client";
 import * as Rows from "./rows";
 import type { Subset } from "./subset";
@@ -153,6 +154,15 @@ const ruled = (name: string, error: TaggedFailure): TaggedFailure | Defect => {
 const typed = (error: unknown): error is TaggedFailure =>
   !(error instanceof Defect) && Predicate.hasProperty(error, "_tag");
 
+/** What a call's own `onRejected` handles: exactly what `react` runs a handler for. */
+const handledBy =
+  (handlers: Options<unknown, never>["onRejected"]): Handled =>
+  (error) =>
+    handlers !== undefined && typed(error) && handles(error, handlers);
+
+/** A call that runs no `onRejected` of its own (`command.options`'s `mutationFn`, paced calls). */
+const unhandled: Handled = () => false;
+
 /**
  * Sends one call with `commandId` and settles once the feed delivered its change, the feed
  * passed the stream's cursor after it (a change the feed does not carry), or the timeout.
@@ -266,7 +276,8 @@ export const declare = <C extends Domain.Command.Any>(
 
 /**
  * Sends one call: at once, or through the client's durable queue when it has one. Either way it
- * settles as `persist` does, and fails with the original typed error.
+ * settles as `persist` does, and fails with the original typed error. `handled` tells the queue
+ * which rejections the call's own `onRejected` shows, so it does not keep them in `rejected`.
  */
 const send = <A>(
   connection: Connection,
@@ -274,12 +285,14 @@ const send = <A>(
   edit: Edit,
   call: CallOf,
   commandId: string,
+  handled: Handled,
 ): Effect.Effect<Settled<A>, TaggedFailure | Defect> =>
   Option.match(connection.queue, {
     onNone: () => persist<A>(connection, command, edit, call, commandId),
     onSome: (queue) =>
       Effect.tryPromise({
-        try: () => queue.send({ ...call, commandId, name: names.get(edit) ?? command.tag }),
+        try: () =>
+          queue.send({ ...call, commandId, name: names.get(edit) ?? command.tag }, handled),
         // SAFETY: a queue rejects with what `persist` failed with, or a closed client's error.
         catch: (cause) => cause as TaggedFailure | Defect,
         // SAFETY: a queue resolves with what `persist` settled with.
@@ -297,7 +310,7 @@ const react = <A, E extends TaggedFailure>(
       Option.map(Cause.findErrorOption(cause), (error) => {
         const handlers = options.onRejected;
 
-        if (handlers && (handlers[error._tag] || handlers["orElse"])) handle(error, handlers);
+        if (handlers && handles(error, handlers)) handle(error, handlers);
       }),
   });
 
@@ -479,7 +492,9 @@ const start = <A, E extends TaggedFailure>(
 
   connection.forkCommand(
     Effect.gen(function* () {
-      const exit = yield* Effect.exit(send<A>(connection, command, edit, call, transaction.id));
+      const exit = yield* Effect.exit(
+        send<A>(connection, command, edit, call, transaction.id, handledBy(options.onRejected)),
+      );
 
       if (Exit.isSuccess(exit)) value = Option.some(exit.value);
 
@@ -623,7 +638,7 @@ export const make = <C extends Domain.Command.Any>(
       const id = active?.id ?? crypto.randomUUID();
 
       connection.forkCommand(
-        send<A>(connection, command, edit, call, id).pipe(
+        send<A>(connection, command, edit, call, id, handledBy(bound.onRejected)).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               if (Exit.isSuccess(exit)) react<A, E>(Exit.succeed(exit.value), bound);
@@ -645,7 +660,7 @@ export const make = <C extends Domain.Command.Any>(
       const call = edit.resolve(input, known);
 
       return connection.runMutation(
-        send<A>(connection, command, edit, call, params.transaction.id),
+        send<A>(connection, command, edit, call, params.transaction.id, unhandled),
         params.transaction,
       );
     },
@@ -728,7 +743,7 @@ const pace = <C extends Domain.Command.Any>(
             const resolved = edit.resolve(inputOf(row), Option.some(key));
 
             return Effect.exit(
-              send(connection, command, edit, resolved, `${transaction.id}:${key}`),
+              send(connection, command, edit, resolved, `${transaction.id}:${key}`, unhandled),
             );
           }),
           { concurrency: "unbounded" },

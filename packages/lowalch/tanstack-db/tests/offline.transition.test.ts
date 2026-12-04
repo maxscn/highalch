@@ -206,6 +206,141 @@ describe("f(offline client, command)", () => {
     expect(renamesSent(server)).toBe(1);
   });
 
+  it("f(queued rename, typed rejection once back online) → also kept in `rejected` with the original error", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const db = offlineAccount(server, "acc-1", on, cleanup);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+    const failures = observe(db, rejected, cleanup);
+
+    await started(db);
+    await ready(one);
+    on.network.set(false);
+
+    const tx = notes.rename.with({ client: db })({ NoteId: "n1", title: "locked" });
+
+    expect(failures.size).toBe(0);
+
+    on.network.set(true);
+
+    const error = await tx.when("settled").then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toBeInstanceOf(NoteLocked);
+    expect([...failures.values()]).toMatchObject([
+      { commandId: tx.id, name: "NoteRows/rename", command: "RenameNote", key: "n1" },
+    ]);
+    // The row holds the very instance the transaction rejected with.
+    expect(failures.get(tx.id)?.error).toBe(error);
+
+    // Deleting the row dismisses it.
+    failures.delete(tx.id);
+    await until(() => failures.size === 0, "dismissed");
+  });
+
+  it("f(queued rename, typed rejection its own onRejected handles) → shown by the handler, not kept", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const db = offlineAccount(server, "acc-1", on, cleanup);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+    const failures = observe(db, rejected, cleanup);
+    const seen: Array<unknown> = [];
+
+    await started(db);
+    await ready(one);
+    on.network.set(false);
+
+    const tx = notes.rename.with({ client: db })(
+      { NoteId: "n1", title: "locked" },
+      { onRejected: { NoteLocked: (error) => seen.push(error), orElse: () => seen.push("other") } },
+    );
+
+    on.network.set(true);
+
+    const error = await tx.when("settled").then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toBeInstanceOf(NoteLocked);
+    await until(() => seen.length === 1, "onRejected");
+    expect(seen[0]).toBe(error);
+    expect(failures.size).toBe(0);
+    await until(() => on.storage.stored.size === 0, "outbox emptied");
+  });
+
+  it("f(queued rename, `.with` onRejected whose anyOf key names the rejection) → handled, not kept", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const db = offlineAccount(server, "acc-1", on, cleanup);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+    const failures = observe(db, rejected, cleanup);
+    const seen: Array<string> = [];
+
+    await started(db);
+    await ready(one);
+    on.network.set(false);
+
+    const rename = notes.rename.with({
+      client: db,
+      onRejected: {
+        [LowAlch.anyOf("NoteLocked", "NoteMissing")]: (error) => seen.push(error._tag),
+        RpcClientError: () => seen.push("transport"),
+      },
+    });
+    const tx = rename({ NoteId: "n1", title: "locked" });
+
+    on.network.set(true);
+    await tx.when("settled").catch(() => {});
+
+    await until(() => seen.length === 1, "onRejected");
+    expect(seen).toEqual(["NoteLocked"]);
+    expect(failures.size).toBe(0);
+  });
+
+  it("f(online, rename rejected) → stored and sent at once; kept in `rejected` unless its onRejected handled it", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const db = offlineAccount(server, "acc-1", on, cleanup);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+    const failures = observe(db, rejected, cleanup);
+
+    await started(db);
+    await ready(one);
+
+    const rename = notes.rename.with({ client: db });
+    const bare = rename({ NoteId: "n1", title: "locked" });
+
+    await bare.when("settled").catch(() => {});
+
+    expect([...failures.keys()]).toEqual([bare.id]);
+    expect(failures.get(bare.id)?.error).toBeInstanceOf(NoteLocked);
+
+    const handled = rename(
+      { NoteId: "n1", title: "locked" },
+      { onRejected: { NoteLocked: () => {}, orElse: () => {} } },
+    );
+
+    await handled.when("settled").catch(() => {});
+
+    expect([...failures.keys()]).toEqual([bare.id]);
+    expect(renamesSent(server)).toBe(2);
+  });
+
   it("f(queued create and rename of it) → sent in the order called", async () => {
     const server = await open();
     const on = device();
@@ -434,6 +569,32 @@ describe("f(two tabs, one device)", () => {
 
     expect(on.storage.stored.size).toBe(0);
     expect(renamesSent(server)).toBe(1);
+  });
+
+  it("f(second tab, rename rejected) → not stored, so not kept in `rejected`; its transaction rejects", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const leader = offlineAccount(server, "acc-1", on, cleanup);
+    const follower = offlineAccount(server, "acc-1", on, cleanup);
+    const following = statusOf(follower);
+    const one = observe<Note>(follower, notes.get({ NoteId: "n1" }), cleanup);
+    const failures = observe(follower, rejected, cleanup);
+
+    await started(leader);
+    await ready(one);
+    await until(() => following.get("status") !== undefined, "follower status");
+
+    const tx = notes.rename.with({ client: follower })({ NoteId: "n1", title: "locked" });
+    const error = await tx.when("settled").then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toBeInstanceOf(NoteLocked);
+    expect(failures.size).toBe(0);
   });
 
   it("f(leader with a queued rename closes) → the other tab takes over and sends it; nothing is lost", async () => {

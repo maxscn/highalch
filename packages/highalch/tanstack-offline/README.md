@@ -32,6 +32,7 @@ await story(
 - **`Offline.queued()` and `Offline.online()`** are readers for rules. **`Offline.rules`** holds "online at rest, nothing is queued".
 - **A stored call keeps the world from rest,** as a pending command does.
 - **`Db.restart()`** (in `@highalch/tanstack-db`) closes the scope's client; the next step opens a new one. A call the queue then sends is recorded as the app's (`by: "app"`), so `Db.settled` and `Db.rejected` read it.
+- **The queue's `rejected` collection** (from `@lowalch/tanstack-db/offline`) is a source like any other: `Db.then(rejected, [{ command: "RenameNote", key: "n1" }])` asserts that a stored call was rejected for good, whether it was replayed after `Db.restart()` or made in the same session, and `Db.then(rejected, [])` that the call's own `onRejected` handled it.
 - **With a plain `startOfflineExecutor`,** make a device with `Offline.device()` (or read the story's from `Devices`) and pass its `storage`, `network` and `tab()` to your executor's config.
 - All of them are steps, so they work as an exploration's sources too.
 

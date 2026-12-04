@@ -42,6 +42,7 @@ import {
   connectionOf,
   failureOf,
   type Connection,
+  type Handled,
   type Offline,
   type Queue,
   type Queued,
@@ -67,7 +68,7 @@ export type Call = {
   readonly at: number;
 };
 
-/** A queued call that was rejected for good, with the original error. */
+/** A stored call that was rejected for good, with the original error. */
 export type Rejection = Call & { readonly error: TaggedFailure | Defect };
 
 /** What a client's queue is doing. One row, under the key `"status"`. */
@@ -142,8 +143,13 @@ export const calls = collectionOptions(callsId, (_db: DbClient) =>
 const rejectedId = "@lowalch/tanstack-db/offline/rejected";
 
 /**
- * The calls of a client that were rejected for good while replayed, with their original errors:
- * after a reload no transaction is left to reject. Delete a row to dismiss it.
+ * The calls of a client's queue that were rejected for good (a typed Domain rejection or a
+ * defect, never a transport failure the queue retries), with their original errors: calls
+ * replayed after a reload, which have no transaction left to reject, and calls stored in this
+ * session, whether sent at once or once the network was back. A call whose own `onRejected` (from
+ * the call or `.with`) handled the rejection is not kept: it was shown where it was made. A call
+ * that was not stored (no storage, or a tab that does not lead) is not kept either. Delete a row to
+ * dismiss it.
  */
 export const rejected = collectionOptions(rejectedId, (_db: DbClient) =>
   localOnlyCollectionOptions<Rejection, string>({
@@ -228,6 +234,8 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
   const final = new WeakSet<object>();
   /** Calls restored from storage, still queued: shown on every subset that loads. */
   const restored = new Map<string, Call>();
+  /** Calls this client stored, still queued: which rejections their own `onRejected` handles. */
+  const own = new Map<string, Handled>();
   const sending = new Set<string>();
   const listeners = new Set<() => void>();
   let executor: Option.Option<OfflineExecutor> = Option.none();
@@ -276,11 +284,26 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
 
     waiters.delete(commandId);
     restored.delete(commandId);
+    own.delete(commandId);
 
     if (!waiter) return;
 
     if (Exit.isSuccess(exit)) waiter.resolve(exit.value);
     else waiter.reject(Cause.squash(exit.cause));
+  };
+
+  /**
+   * A stored call rejected for good is kept in `rejected`: one restored from storage always, one
+   * stored by this client unless its own `onRejected` handled the error. A call this tab sent
+   * without storing it (it does not lead) is neither.
+   */
+  const keeps = (commandId: string, error: TaggedFailure | Defect) => {
+    if (restored.has(commandId)) return true;
+
+    return Option.match(Option.fromUndefinedOr(own.get(commandId)), {
+      onNone: () => false,
+      onSome: (handled) => !handled(error),
+    });
   };
 
   /** Sends one stored call, as often as the executor asks: with the same `commandId`. */
@@ -333,7 +356,7 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
       reached = true;
       final.add(error);
 
-      if (restored.has(stored.commandId)) db.collection(rejected).insert({ ...stored, error });
+      if (keeps(stored.commandId, error)) db.collection(rejected).insert({ ...stored, error });
 
       settle(stored.commandId, Exit.fail(error));
       changed();
@@ -458,7 +481,7 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
     );
   };
 
-  const send = async (call: Queued) => {
+  const send = async (call: Queued, handled: Handled) => {
     await started;
 
     if (closed) throw closedClientError();
@@ -466,6 +489,9 @@ const start = (options: Options, connection: Connection, db: DbClient): Queue =>
 
     const declared = Option.getOrThrow(declaredAs(call.name));
     const waiter = waiterOf(call.commandId);
+
+    // Only a tab that leads stores its calls; another sends them at once (see the README).
+    if (executor.value.isOfflineEnabled) own.set(call.commandId, handled);
 
     const stored: Call = {
       commandId: call.commandId,

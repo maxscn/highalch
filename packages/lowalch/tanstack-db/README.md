@@ -592,9 +592,23 @@ writes no outbox of its own.
 - **Failures.** A typed Domain rejection is permanent: the optimistic edit rolls back and
   `when("settled")`, `effect` and `result` get the original instance. A transport failure
   (`RpcClientError`) is retried under the executor's backoff, and at once when the browser says it
-  is back online. Any other failure is a defect and permanent. A call rejected while replayed
-  after a reload has no transaction left to reject, so it is kept as a row of `rejected` with its
-  error; delete the row to dismiss it.
+  is back online. Any other failure is a defect and permanent.
+- **`rejected`.** Every stored call rejected for good is kept as a row of the `rejected`
+  collection with its original error, so an app reads them in one place instead of awaiting each
+  transaction: a call replayed after a reload (no transaction is left to reject), and a call
+  made in this session, whether it was queued while offline or sent at once while online (a
+  leading tab stores every call). A call whose own `onRejected` (from the call or `.with`) has a
+  branch for the rejection, by its tag, an `anyOf` key or `orElse`, is not kept: its handler
+  already showed it. A defect is never handled, so it is always kept. Calls that were not stored
+  are not kept either: with no storage, or from a tab that does not lead. Delete a row to dismiss
+  it.
+
+  ```ts
+  import { rejected } from "@lowalch/tanstack-db/offline";
+
+  const { data: failures } = useLiveQuery((q) => q.from({ rejected })); // [{ commandId, command, key, input, error }]
+  ```
+
 - **Status** is one row of the `status` collection: `online` (the detector says so and the last
   send reached the server), `queued` (calls stored or being sent by this tab), `leader` and
   `durable` (calls survive a reload: storage works and this tab leads). It is data for
@@ -612,7 +626,8 @@ writes no outbox of its own.
 sends what is stored, so nothing is lost. The library has no way for another tab to hand a call
 to the leader: a tab that does not lead sends its own calls at once, and they are not stored
 (`leader: false`, `durable: false`). That is safe, as a `commandId` is idempotent, but such a call
-fails with the transport while offline. With Web Locks a tab leads until it closes.
+fails with the transport while offline, and its rejection reaches only its own transaction, not
+`rejected`. With Web Locks a tab leads until it closes.
 
 **What LowAlch adds to the library, and why.** Its `collections` are fixed when the executor
 starts, and a transaction with no mutation is never stored, while LowAlch's optimistic edits land

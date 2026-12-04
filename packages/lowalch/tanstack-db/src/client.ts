@@ -80,10 +80,19 @@ export type Queued = {
   readonly key: string;
 };
 
+/**
+ * Whether a call's own `onRejected` handles a rejection: a typed one its handlers have a branch
+ * for. A defect is never handled.
+ */
+export type Handled = (error: TaggedFailure | Defect) => boolean;
+
 /** A client's durable queue of command calls. */
 export type Queue = {
-  /** Queues one call; settles with what sending it settled with, once it was sent for good. */
-  readonly send: (call: Queued) => Promise<unknown>;
+  /**
+   * Queues one call; settles with what sending it settled with, once it was sent for good.
+   * `handled` says which rejections the call's own `onRejected` shows.
+   */
+  readonly send: (call: Queued, handled: Handled) => Promise<unknown>;
   /** A subset turned ready: the queue shows it the calls restored from storage. */
   readonly arrived: (subset: Subset) => void;
   /** Stops sending. Calls still queued stay stored; their transactions roll back as closed. */
