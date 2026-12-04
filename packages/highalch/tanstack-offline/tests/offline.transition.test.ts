@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import { Option } from "effect";
+import { restored, type Call } from "@lowalch/tanstack-db/offline";
 import * as Story from "@highalch/story";
 import { Alchemy } from "@highalch/alchemy-domain";
 import { Db } from "@highalch/tanstack-db";
@@ -30,6 +32,13 @@ const exists = Alchemy.given(NoteAggregate.ref(ada.NoteId), new NoteCreated({ no
 
 const one = notes.get({ NoteId: "n1" });
 
+/** What a settlement failed with, or `undefined` when it succeeded. */
+const failureOf = (settled: Promise<unknown>) =>
+  settled.then(
+    () => undefined,
+    (cause: unknown) => cause,
+  );
+
 describe("f(client with a durable queue, network) as stories", () => {
   it("f(online, rename) → the same story as without a queue: pending, then Committed", async () => {
     await story(
@@ -52,6 +61,27 @@ describe("f(client with a durable queue, network) as stories", () => {
       Offline.up(),
       Db.settled("Committed"),
       Db.then(one, [{ title: "Abel", $hasPendingWrites: false }]),
+    );
+  });
+
+  it("f(online, rename rejected) → stored, sent at once and rolled back with the original NoteLocked", async () => {
+    await story(
+      exists,
+      Db.then(one, [{ title: "Ada" }]),
+      Db.when(notes.rename, { NoteId: "n1", title: "locked" }),
+      Db.then(one, [{ title: "locked", $hasPendingWrites: true }]),
+      Db.rejected(new NoteLocked({ title: "locked" })),
+      Db.check(
+        "when('settled') rejected with the original instance, which tx.error holds",
+        async (db) => {
+          const transaction = Option.getOrThrow(db.runs.at(-1)!.transaction);
+
+          expect(transaction.state).toBe("failed");
+          expect(await failureOf(transaction.when("settled"))).toBe(transaction.error?.error);
+          expect(transaction.error?.error).toBeInstanceOf(NoteLocked);
+        },
+      ),
+      Db.then(one, [{ title: "Ada", $hasPendingWrites: false }]),
     );
   });
 
@@ -85,7 +115,9 @@ describe("f(client with a durable queue, network) as stories", () => {
     );
   });
 
-  it("f(queued rename, restart, typed rejection on replay) → the row is the server's again", async () => {
+  it("f(queued rename, restart, typed rejection on replay) → restored reports it, and it rejects with the original NoteLocked", async () => {
+    const seen: Array<readonly [Call, Promise<unknown>]> = [];
+
     await story(
       exists,
       Db.then(one, [{ title: "Ada" }]),
@@ -93,8 +125,21 @@ describe("f(client with a durable queue, network) as stories", () => {
       Db.when(notes.rename, { NoteId: "n1", title: "locked" }),
       Db.restart(),
       Db.then(one, [{ title: "locked", $hasPendingWrites: true }]),
+      Db.check("the reloaded client restored the call", (db) => {
+        restored(db.client().db, (call, settled) => seen.push([call, settled]));
+
+        expect(seen.map(([call]) => [call.command, call.input])).toEqual([
+          ["RenameNote", { NoteId: "n1", title: "locked" }],
+        ]);
+      }),
       Offline.up(),
       Db.rejected(new NoteLocked({ title: "locked" })),
+      Db.check("it failed with the original NoteLocked, as the call would have", async () => {
+        const error = await failureOf(seen[0]![1]);
+
+        expect(error).toBeInstanceOf(NoteLocked);
+        expect(error).toMatchObject({ title: "locked" });
+      }),
       Db.then(one, [{ title: "Ada", $hasPendingWrites: false }]),
     );
   });

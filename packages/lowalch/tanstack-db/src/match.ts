@@ -1,3 +1,4 @@
+import { Option } from "effect";
 import { fromLive, type Controls, type LiveResult, type LiveState } from "./live";
 import type { TaggedFailure } from "./state";
 
@@ -75,22 +76,36 @@ export const anyOf = <const T extends readonly [string, ...Array<string>]>(...ta
   // SAFETY: `AnyOf<T>` is exactly the tags of `T` joined by `separator`, in order.
   tags.join(separator) as AnyOf<T>;
 
+/** The handler whose key names a tag (one tag, or an `anyOf` key), else `orElse`, else none. */
+const branchOf = <F>(tag: string, handlers: Readonly<Partial<Record<string, F>>>) => {
+  for (const [key, handler] of Object.entries(handlers))
+    if (handler && key !== "orElse" && key.split(separator).includes(tag))
+      return Option.some(handler);
+
+  return Option.fromUndefinedOr(handlers["orElse"]);
+};
+
 /** Runs the handler whose key names the state's tag, else `orElse`. */
 const dispatch = <R, C>(
   state: TaggedFailure,
   controls: C,
   handlers: Readonly<Partial<Record<string, (state: TaggedFailure, controls: C) => R>>>,
 ): R => {
-  for (const [key, handler] of Object.entries(handlers))
-    if (handler && key !== "orElse" && key.split(separator).includes(state._tag))
-      return handler(state, controls);
+  const handler = branchOf(state._tag, handlers);
 
-  const fallback = handlers["orElse"];
+  if (Option.isNone(handler)) throw new Error(`No match branch for ${state._tag}`);
 
-  if (!fallback) throw new Error(`No match branch for ${state._tag}`);
-
-  return fallback(state, controls);
+  return handler.value(state, controls);
 };
+
+/**
+ * Whether handlers have a branch for a tagged value: a key naming its tag (an `anyOf` key names
+ * several), or `orElse`. `handle` runs exactly the handlers this accepts.
+ */
+export const handles = (
+  state: TaggedFailure,
+  handlers: Readonly<Partial<Record<string, unknown>>>,
+) => Option.isSome(branchOf(state._tag, handlers));
 
 /** Runs the handler a tagged value's key names, else `orElse` (a command's `onRejected`). */
 export const handle = <S extends TaggedFailure>(

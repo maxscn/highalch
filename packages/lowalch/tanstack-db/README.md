@@ -567,7 +567,7 @@ transport.
 
 ```ts
 import * as LowAlch from "@lowalch/tanstack-db";
-import { offline, status } from "@lowalch/tanstack-db/offline";
+import { offline, restored, status } from "@lowalch/tanstack-db/offline";
 
 const db = LowAlch.make({ api, layer, scope: accountId, offline: offline() });
 
@@ -581,6 +581,34 @@ It is built on TanStack DB's `@tanstack/offline-transactions` (an optional peer,
 executor stores, orders, retries and replays the calls and elects the tab that sends. LowAlch
 writes no outbox of its own.
 
+**Rejections are handled where the call is made**, with TanStack DB's own `Transaction`, online,
+offline and after a reload alike:
+
+```ts
+const tx = notes.rename({ NoteId, title });
+
+if (tx.state === "failed") {
+  // Refused in the browser (the aggregate's `decide`, or a closed client): nothing was sent.
+  report(tx.error?.error);
+}
+
+void tx.when("settled").catch(report); // the server's rejection: the original typed instance
+
+// Where the client is made: the calls a reload restored, each with a promise that settles as
+// the original call's transaction would have.
+restored(db, (call, settled) => void settled.catch((error) => report(call, error)));
+```
+
+`restored(db, listener)` is the one addition for a reload: the page that made a call is gone, so
+its transaction is too. The listener receives every call the client restored from storage, as its
+stored `Call` (the declaration's `name`, the `command`, the row `key`, the encoded `input` and the
+`commandId`), with a promise that resolves when the replay settles on the server and rejects with
+the original typed rejection (or `LowAlch.Defect`) when it is rejected for good. It receives the
+calls restored already, settled or not, and then each one as it is restored, until the returned
+function is called. Restoration happens after the client is made (the executor reads storage
+first) and again when the tab takes over as the leader, which is why it is a subscription. A call
+still waiting when the client closes rejects with the closed client's error and stays stored.
+
 - **A call is stored as data** before it is sent: the declaration's name, the row key, the input
   encoded by the command's schema (it names the aggregate instance), and the `commandId`. The
   queue is a local collection of the client, `calls`, readable like any other; a row leaves when
@@ -592,9 +620,8 @@ writes no outbox of its own.
 - **Failures.** A typed Domain rejection is permanent: the optimistic edit rolls back and
   `when("settled")`, `effect` and `result` get the original instance. A transport failure
   (`RpcClientError`) is retried under the executor's backoff, and at once when the browser says it
-  is back online. Any other failure is a defect and permanent. A call rejected while replayed
-  after a reload has no transaction left to reject, so it is kept as a row of `rejected` with its
-  error; delete the row to dismiss it.
+  is back online. Any other failure is a defect and permanent. A call replayed after a reload
+  rejects its `restored` promise with the same instance.
 - **Status** is one row of the `status` collection: `online` (the detector says so and the last
   send reached the server), `queued` (calls stored or being sent by this tab), `leader` and
   `durable` (calls survive a reload: storage works and this tab leads). It is data for

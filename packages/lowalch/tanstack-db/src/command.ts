@@ -19,7 +19,7 @@ import {
   Predicate,
   type Schema,
 } from "effect";
-import { handle, type Checked, type Handlers } from "./match";
+import { handle, handles, type Checked, type Handlers } from "./match";
 import { Defect, type TaggedFailure } from "./state";
 import {
   Client,
@@ -297,7 +297,7 @@ const react = <A, E extends TaggedFailure>(
       Option.map(Cause.findErrorOption(cause), (error) => {
         const handlers = options.onRejected;
 
-        if (handlers && (handlers[error._tag] || handlers["orElse"])) handle(error, handlers);
+        if (handlers && handles(error, handlers)) handle(error, handlers);
       }),
   });
 

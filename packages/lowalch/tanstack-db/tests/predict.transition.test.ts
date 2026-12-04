@@ -138,3 +138,24 @@ it("f(offline client, accepted rename) → shows the event's row, queues the cal
   expect(sent).toEqual(["rename"]);
   expect(list.get(original.id)?.title).toBe("REVISED");
 });
+
+it("f(offline client, forbidden rename) → refused in the browser: failed at once with tx.error, nothing queued or sent", async () => {
+  const on = device();
+  const { db, sent } = await open("guest", on);
+  const list = await load(db);
+  const queue = observe(db, calls, cleanup);
+  const shown = db.collection(status);
+  const subscription = shown.subscribeChanges(() => {}, { includeInitialState: true });
+  cleanup.push(async () => subscription.unsubscribe());
+  await until(() => shown.get("status")?.durable === true, "queue ready");
+
+  const tx = predicted.rename.with({ client: db })(rename);
+
+  expect(tx.state).toBe("failed");
+  expect(tx.error?.error).toBeInstanceOf(Forbidden);
+  expect(list.get(original.id)).toMatchObject(original);
+  await expect(tx.when("settled")).rejects.toBe(tx.error?.error);
+  expect(queue.size).toBe(0);
+  expect(on.storage.stored.size).toBe(0);
+  expect(sent).toEqual([]);
+});

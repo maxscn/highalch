@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import type { DbClient } from "@tanstack/db";
+import type { DbClient, Transaction } from "@tanstack/db";
 import { Effect } from "effect";
 import * as LowAlch from "@lowalch/tanstack-db";
-import { calls, rejected, status, type Status } from "@lowalch/tanstack-db/offline";
+import { calls, restored, status, type Call, type Status } from "@lowalch/tanstack-db/offline";
 import { account, observe, seed, titles, until, type Host } from "../../../../fixtures/harness";
 import { host, NoteLocked, type Note } from "../../../../fixtures/notebook";
 import { notes, touch } from "../../../../fixtures/notes";
@@ -45,6 +45,28 @@ const sent = (server: Host, name: string) =>
   server.wire.counts.commands.filter((command) => command === name).length;
 
 const renamesSent = (server: Host) => sent(server, "RenameNote");
+
+/** What a settlement failed with, or `undefined` when it succeeded. */
+const failureOf = (settled: Promise<unknown>) =>
+  settled.then(
+    () => undefined,
+    (cause: unknown) => cause,
+  );
+
+/** What a settled transaction failed with, or `undefined` when it completed. */
+const failure = (tx: Transaction) => failureOf(tx.when("settled"));
+
+type Restored = { readonly call: Call; readonly settled: Promise<unknown> };
+
+/** Every restored call a client reports, as an app collects them where it makes it. */
+const collect = (db: DbClient) => {
+  const seen: Array<Restored> = [];
+  const stop = restored(db, (call, settled) => seen.push({ call, settled }));
+
+  cleanup.push(async () => stop());
+
+  return seen;
+};
 
 describe("f(client without offline, command)", () => {
   it("f(transport down, rename) → fails with the transport and rolls back, as before", async () => {
@@ -172,6 +194,32 @@ describe("f(offline client, command)", () => {
 
     expect(titles(one)).toEqual(["n1:Abel"]);
     expect(shown.get("status")).toMatchObject({ online: true });
+  });
+
+  it("f(online, rename rejected) → stored and sent at once; when('settled') rejects with the original error, tx.error holds it", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const db = offlineAccount(server, "acc-1", on, cleanup);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+
+    await started(db);
+    await ready(one);
+
+    const tx = notes.rename.with({ client: db })({ NoteId: "n1", title: "locked" });
+
+    expect(tx.state).toBe("persisting");
+
+    const error = await failure(tx);
+
+    expect(error).toBeInstanceOf(NoteLocked);
+    expect(tx.state).toBe("failed");
+    expect(tx.error?.error).toBe(error);
+    expect(titles(one)).toEqual(["n1:Ada"]);
+    await until(() => on.storage.stored.size === 0, "outbox emptied");
+    expect(renamesSent(server)).toBe(1);
   });
 
   it("f(queued rename, typed rejection) → rolls back; when('settled') rejects with the original error", async () => {
@@ -341,7 +389,7 @@ describe("f(offline client, reload)", () => {
     expect(titles(list)).toEqual([`${NoteId}:Ada`]);
   });
 
-  it("f(queued rename, reload, typed rejection on replay) → rolled back, and kept as data with its error", async () => {
+  it("f(queued rename, reload, typed rejection on replay) → restored reports it; its promise rejects with the original error", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -361,22 +409,73 @@ describe("f(offline client, reload)", () => {
     await reload(first);
 
     const second = offlineAccount(server, "acc-1", on, cleanup);
+    // Subscribed where the client is made: restoration comes later, once storage is read.
+    const seen = collect(second);
     const after = observe<Note>(second, notes.get({ NoteId: "n1" }), cleanup);
-    const failures = observe(second, rejected, cleanup);
 
+    expect(seen).toEqual([]);
     await started(second);
     await ready(after);
+    await until(() => seen.length === 1, "restored");
+
+    const [{ call, settled }] = seen as [Restored];
+
+    expect(call).toMatchObject({
+      commandId: tx.id,
+      name: "NoteRows/rename",
+      command: "RenameNote",
+      key: "n1",
+      input: { NoteId: "n1", title: "locked" },
+    });
     expect(titles(after)).toEqual(["n1:locked"]);
 
     on.network.set(true);
-    await until(() => failures.size === 1, "rejection recorded");
 
-    const [failure] = [...failures.values()];
+    const error = await failureOf(settled);
 
-    expect(failure).toMatchObject({ commandId: tx.id, command: "RenameNote", key: "n1" });
-    expect(failure?.error).toBeInstanceOf(NoteLocked);
+    expect(error).toBeInstanceOf(NoteLocked);
+    expect(error).toMatchObject({ title: "locked" });
     await until(() => titles(after)[0] === "n1:Ada", "rolled back");
     await until(() => on.storage.stored.size === 0, "outbox emptied");
+    expect(renamesSent(server)).toBe(1);
+    // Reported once.
+    expect(seen).toHaveLength(1);
+
+    // A listener that subscribes later still receives it, already rejected with the same error.
+    const late = collect(second);
+
+    expect(late.map((each) => each.call)).toEqual([call]);
+    expect(await failureOf(late[0]!.settled)).toBe(error);
+  });
+
+  it("f(queued rename, reload, replay sent) → restored reports it; its promise resolves", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const on = device();
+    const first = offlineAccount(server, "acc-1", on, []);
+
+    await started(first);
+    on.network.set(false);
+
+    notes.rename
+      .with({ client: first })({ NoteId: "n1", title: "Abel" })
+      .when("settled")
+      .catch(() => {});
+    await until(() => on.storage.stored.size === 1, "stored");
+    await reload(first);
+
+    const second = offlineAccount(server, "acc-1", on, cleanup);
+    const seen = collect(second);
+
+    await started(second);
+    await until(() => seen.length === 1, "restored");
+
+    on.network.set(true);
+
+    expect(await failureOf(seen[0]!.settled)).toBeUndefined();
+    expect(renamesSent(server)).toBe(1);
   });
 });
 
@@ -447,6 +546,7 @@ describe("f(two tabs, one device)", () => {
     const before = observe<Note>(leader, notes.get({ NoteId: "n1" }), cleanup);
     const one = observe<Note>(follower, notes.get({ NoteId: "n1" }), cleanup);
     const following = statusOf(follower);
+    const seen = collect(follower);
 
     await started(leader);
     await ready(before, one);
@@ -461,6 +561,8 @@ describe("f(two tabs, one device)", () => {
     await until(() => following.get("status")?.leader === true, "took over");
     // The restored call shows in the tab that now leads.
     await until(() => titles(one)[0] === "n1:Abel", "restored in the new leader");
+    // Restored after the follower was made and had started: it reports it then.
+    expect(seen.map((each) => each.call.commandId)).toEqual([tx.id]);
 
     on.network.set(true);
     await until(() => on.storage.stored.size === 0, "sent");
