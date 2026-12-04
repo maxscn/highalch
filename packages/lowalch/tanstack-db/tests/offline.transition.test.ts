@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import type { DbClient, Transaction } from "@tanstack/db";
+import type { DbClient } from "@tanstack/db";
 import { Effect } from "effect";
 import * as LowAlch from "@lowalch/tanstack-db";
 import { calls, restored, status, type Call, type Status } from "@lowalch/tanstack-db/offline";
@@ -45,16 +45,6 @@ const sent = (server: Host, name: string) =>
   server.wire.counts.commands.filter((command) => command === name).length;
 
 const renamesSent = (server: Host) => sent(server, "RenameNote");
-
-/** What a settlement failed with, or `undefined` when it succeeded. */
-const failureOf = (settled: Promise<unknown>) =>
-  settled.then(
-    () => undefined,
-    (cause: unknown) => cause,
-  );
-
-/** What a settled transaction failed with, or `undefined` when it completed. */
-const failure = (tx: Transaction) => failureOf(tx.when("settled"));
 
 type Restored = { readonly call: Call; readonly settled: Promise<unknown> };
 
@@ -212,11 +202,9 @@ describe("f(offline client, command)", () => {
 
     expect(tx.state).toBe("persisting");
 
-    const error = await failure(tx);
-
-    expect(error).toBeInstanceOf(NoteLocked);
+    await expect(tx.when("settled")).rejects.toBeInstanceOf(NoteLocked);
     expect(tx.state).toBe("failed");
-    expect(tx.error?.error).toBe(error);
+    await expect(tx.when("settled")).rejects.toBe(tx.error?.error);
     expect(titles(one)).toEqual(["n1:Ada"]);
     await until(() => on.storage.stored.size === 0, "outbox emptied");
     expect(renamesSent(server)).toBe(1);
@@ -431,10 +419,8 @@ describe("f(offline client, reload)", () => {
 
     on.network.set(true);
 
-    const error = await failureOf(settled);
-
-    expect(error).toBeInstanceOf(NoteLocked);
-    expect(error).toMatchObject({ title: "locked" });
+    await expect(settled).rejects.toBeInstanceOf(NoteLocked);
+    await expect(settled).rejects.toMatchObject({ title: "locked" });
     await until(() => titles(after)[0] === "n1:Ada", "rolled back");
     await until(() => on.storage.stored.size === 0, "outbox emptied");
     expect(renamesSent(server)).toBe(1);
@@ -445,10 +431,10 @@ describe("f(offline client, reload)", () => {
     const late = collect(second);
 
     expect(late.map((each) => each.call)).toEqual([call]);
-    expect(await failureOf(late[0]!.settled)).toBe(error);
+    expect(late[0]!.settled).toBe(settled);
   });
 
-  it("f(queued rename, reload, replay sent) → restored reports it; its promise resolves", async () => {
+  it("f(queued rename, reload, replay sent) → restored reports it; its promise resolves Committed", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -474,7 +460,7 @@ describe("f(offline client, reload)", () => {
 
     on.network.set(true);
 
-    expect(await failureOf(seen[0]!.settled)).toBeUndefined();
+    await expect(seen[0]!.settled).resolves.toMatchObject({ _tag: "Committed" });
     expect(renamesSent(server)).toBe(1);
   });
 });

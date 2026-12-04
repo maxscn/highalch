@@ -32,13 +32,6 @@ const exists = Alchemy.given(NoteAggregate.ref(ada.NoteId), new NoteCreated({ no
 
 const one = notes.get({ NoteId: "n1" });
 
-/** What a settlement failed with, or `undefined` when it succeeded. */
-const failureOf = (settled: Promise<unknown>) =>
-  settled.then(
-    () => undefined,
-    (cause: unknown) => cause,
-  );
-
 describe("f(client with a durable queue, network) as stories", () => {
   it("f(online, rename) → the same story as without a queue: pending, then Committed", async () => {
     await story(
@@ -77,7 +70,7 @@ describe("f(client with a durable queue, network) as stories", () => {
           const transaction = Option.getOrThrow(db.runs.at(-1)!.transaction);
 
           expect(transaction.state).toBe("failed");
-          expect(await failureOf(transaction.when("settled"))).toBe(transaction.error?.error);
+          await expect(transaction.when("settled")).rejects.toBe(transaction.error?.error);
           expect(transaction.error?.error).toBeInstanceOf(NoteLocked);
         },
       ),
@@ -135,10 +128,8 @@ describe("f(client with a durable queue, network) as stories", () => {
       Offline.up(),
       Db.rejected(new NoteLocked({ title: "locked" })),
       Db.check("it failed with the original NoteLocked, as the call would have", async () => {
-        const error = await failureOf(seen[0]![1]);
-
-        expect(error).toBeInstanceOf(NoteLocked);
-        expect(error).toMatchObject({ title: "locked" });
+        await expect(seen[0]![1]).rejects.toBeInstanceOf(NoteLocked);
+        await expect(seen[0]![1]).rejects.toMatchObject({ title: "locked" });
       }),
       Db.then(one, [{ title: "Ada", $hasPendingWrites: false }]),
     );
