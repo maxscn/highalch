@@ -277,7 +277,7 @@ describe("f(offline client, command)", () => {
     await until(() => on.storage.stored.size === 0, "outbox emptied");
   });
 
-  it("f(queued rename, `.with` onRejected whose anyOf key names the rejection) → handled, not kept", async () => {
+  it("f(queued rename, onRejected whose anyOf key names the rejection) → handled, not kept", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -292,14 +292,15 @@ describe("f(offline client, command)", () => {
     await ready(one);
     on.network.set(false);
 
-    const rename = notes.rename.with({
-      client: db,
-      onRejected: {
-        [LowAlch.anyOf("NoteLocked", "NoteMissing")]: (error) => seen.push(error._tag),
-        RpcClientError: () => seen.push("transport"),
+    const tx = notes.rename.with({ client: db })(
+      { NoteId: "n1", title: "locked" },
+      {
+        onRejected: {
+          [LowAlch.anyOf("NoteLocked", "NoteMissing")]: (error) => seen.push(error._tag),
+          RpcClientError: () => seen.push("transport"),
+        },
       },
-    });
-    const tx = rename({ NoteId: "n1", title: "locked" });
+    );
 
     on.network.set(true);
     await tx.when("settled").catch(() => {});
@@ -309,7 +310,7 @@ describe("f(offline client, command)", () => {
     expect(failures.size).toBe(0);
   });
 
-  it("f(online, rename rejected) → stored and sent at once; kept in `rejected` unless its onRejected handled it", async () => {
+  it("f(online, rename rejected) → stored and sent at once; kept in `rejected` unless its `.with` onRejected handled it", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -330,10 +331,11 @@ describe("f(offline client, command)", () => {
     expect([...failures.keys()]).toEqual([bare.id]);
     expect(failures.get(bare.id)?.error).toBeInstanceOf(NoteLocked);
 
-    const handled = rename(
-      { NoteId: "n1", title: "locked" },
-      { onRejected: { NoteLocked: () => {}, orElse: () => {} } },
-    );
+    // Bound by `.with`, the handler is the call's own all the same.
+    const handled = notes.rename.with({
+      client: db,
+      onRejected: { NoteLocked: () => {}, orElse: () => {} },
+    })({ NoteId: "n1", title: "locked" });
 
     await handled.when("settled").catch(() => {});
 
