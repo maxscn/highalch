@@ -1,6 +1,6 @@
 {
   "name": "@highalch/tanstack-db",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Data steps for HighAlch stories on TanStack DB: what a client's sources show, how its commands settle, readers and rules.",
   "keywords": [
     "alchemy",

@@ -1,6 +1,6 @@
 {
   "name": "@highalch/alchemy-domain",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "HighAlch stories of apps on an alchemy Domain: the Domain hosted in memory with LowAlch clients, its steps and the feed rules.",
   "keywords": [
     "alchemy",

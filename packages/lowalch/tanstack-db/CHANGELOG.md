@@ -2,6 +2,12 @@
 
 Versions up to 0.0.5 were named `@highalch/db`.
 
+## 0.0.9
+
+### Patch Changes
+
+- edacd78: Add `confirm` to `inserts` and `updates`: a command whose reply carries the row settles `Committed` at the reply (`null` settles through the feed). The replied row is written to the loaded subsets and held against older feed entries until the feed delivers the command or `settleTimeout` passes.
+
 ## 0.0.8
 
 ### Patch Changes
