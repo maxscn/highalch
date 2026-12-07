@@ -1452,6 +1452,33 @@ describe("f(ready subsets, command)", () => {
     expect(inList.length).toBeGreaterThan(0);
   });
 
+  it("f(ready, rejected rename, onRejected keyed by anyOf without orElse) → that branch runs", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+    const seen: Array<string> = [];
+
+    await ready(one);
+
+    const transaction = notes.rename.with({ client: db })(
+      { NoteId: "n1", title: "locked" },
+      {
+        onRejected: {
+          [LowAlch.anyOf("NoteLocked", "NoteMissing")]: (error) => seen.push(error._tag),
+          RpcClientError: () => seen.push("transport"),
+        },
+      },
+    );
+
+    await transaction.when("settled").catch(() => {});
+    await until(() => seen.length === 1, "onRejected");
+
+    expect(seen).toEqual(["NoteLocked"]);
+  });
+
   it("f(ready, rejected rename) → rolled back; the original rejection reaches onRejected, when, effect and result", async () => {
     const server = await open();
 

@@ -75,11 +75,15 @@ export const anyOf = <const T extends readonly [string, ...Array<string>]>(...ta
   // SAFETY: `AnyOf<T>` is exactly the tags of `T` joined by `separator`, in order.
   tags.join(separator) as AnyOf<T>;
 
-/** Runs the handler whose key names the state's tag, else `orElse`. */
+/**
+ * Runs the handler whose key names the state's tag (one tag, or an `anyOf` key), else `orElse`,
+ * else `unmatched`.
+ */
 const dispatch = <R, C>(
   state: TaggedFailure,
   controls: C,
   handlers: Readonly<Partial<Record<string, (state: TaggedFailure, controls: C) => R>>>,
+  unmatched: (state: TaggedFailure) => R,
 ): R => {
   for (const [key, handler] of Object.entries(handlers))
     if (handler && key !== "orElse" && key.split(separator).includes(state._tag))
@@ -87,12 +91,13 @@ const dispatch = <R, C>(
 
   const fallback = handlers["orElse"];
 
-  if (!fallback) throw new Error(`No match branch for ${state._tag}`);
-
-  return fallback(state, controls);
+  return fallback ? fallback(state, controls) : unmatched(state);
 };
 
-/** Runs the handler a tagged value's key names, else `orElse` (a command's `onRejected`). */
+/**
+ * Runs the handler a tagged value's key names, else `orElse`, else nothing (a command's
+ * `onRejected`).
+ */
 export const handle = <S extends TaggedFailure>(
   state: S,
   handlers: Readonly<Partial<Record<string, (state: S) => void>>>,
@@ -102,6 +107,7 @@ export const handle = <S extends TaggedFailure>(
     undefined,
     // SAFETY: each handler receives the values its key names, as `dispatch` passes them.
     handlers as Readonly<Partial<Record<string, (state: TaggedFailure) => void>>>,
+    () => {},
   );
 
 /** What `match` accepts: a tagged state (a command's `result`, say) or a stock `useLiveQuery` result. */
@@ -158,6 +164,9 @@ export const match = <V extends Matchable>(value: V): Matcher<StateOf<V>, Contro
       handlers: Readonly<
         Partial<Record<string, (state: TaggedFailure, controls: Controls | undefined) => R>>
       >,
-    ) => dispatch(state, controls, handlers)) as Matcher<StateOf<V>, ControlsOf<V>>["on"],
+    ) =>
+      dispatch(state, controls, handlers, (unmatched) => {
+        throw new Error(`No match branch for ${unmatched._tag}`);
+      })) as Matcher<StateOf<V>, ControlsOf<V>>["on"],
   };
 };
