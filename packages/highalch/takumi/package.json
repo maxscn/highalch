@@ -1,6 +1,6 @@
 {
   "name": "@highalch/takumi",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "takumi's WASM renderer as a HighAlch screen's frames and layout, without a browser.",
   "keywords": [
     "alchemy",

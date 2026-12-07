@@ -1,6 +1,6 @@
 {
   "name": "@highalch/explore",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "Explorations of HighAlch stories: every sequence of what can happen, deterministically, shrunk and replayed; sharded and streamed.",
   "keywords": [
     "alchemy",

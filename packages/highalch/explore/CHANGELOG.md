@@ -1,5 +1,12 @@
 # @highalch/explore
 
+## 0.0.10
+
+### Patch Changes
+
+- @highalch/story@0.0.10
+  - @highalch/stream@0.0.10
+
 ## 0.0.9
 
 ### Patch Changes

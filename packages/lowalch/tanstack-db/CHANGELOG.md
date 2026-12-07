@@ -2,6 +2,13 @@
 
 Versions up to 0.0.5 were named `@highalch/db`.
 
+## 0.0.10
+
+### Patch Changes
+
+- 02ef4aa: Confirm from the reply's events: a command replying with `LowAlch.Events(...)` (answered by `LowAlch.replied`) settles at the reply and shows its changes in every entity on its feed, removals included. `confirm` is removed.
+- 3589cbd: Reply confirmation now tracks delivery per entity: an entity whose feed entry arrives after the reply still shows the reply's changes. A command whose own entity does not map its aggregate directly settles through the feed.
+
 ## 0.0.9
 
 ### Patch Changes
