@@ -3085,6 +3085,77 @@ describe("f(ready subsets, command replying with its events)", () => {
     expect(inOne.lastIndexOf("Ada 2")).toBeLessThan(inOne.indexOf("Ada 3"));
   });
 
+  it("f(one entity's entry before the reply, another's after) → the reply shows in the late one", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const api = server.wire.client;
+    // The feed delivers the note's entry of the retitle, then the reply arrives; the title's entry
+    // never does.
+    const noted = Promise.withResolvers<void>();
+    const db = account(server, "acc-1", cleanup, {
+      settleTimeout: 60_000,
+      layer: Layer.succeed(NotesApi.Client, {
+        ...api,
+        NotebookChanges: {
+          ...api.NotebookChanges,
+          events: (...args) =>
+            api.NotebookChanges.events(...args).pipe(
+              Stream.filter(
+                (frame) =>
+                  !Domain.Read.isEvent(frame) ||
+                  !Predicate.isTagged(frame.event, "NotebookChanges.Upserted") ||
+                  frame.event.entity !== NoteTitleRows.entityName ||
+                  frame.envelope.seq <= 2,
+              ),
+              Stream.tap((frame) =>
+                Effect.sync(() => {
+                  if (Domain.Read.isEvent(frame) && frame.envelope.seq > 2) noted.resolve();
+                }),
+              ),
+            ),
+        },
+        RetitleNote: (input, options) =>
+          api.RetitleNote(input, options).pipe(
+            Effect.tap(() => Effect.promise(() => noted.promise)),
+            Effect.tap(() => Effect.promise(() => tick(20))),
+          ),
+      }),
+    });
+    const { one } = subsets(db);
+    const titled = observe<NoteTitle>(db, noteTitles.list({ account: "acc-1" }), cleanup);
+
+    await ready(one, titled);
+
+    const outcome = await notes.retitle
+      .with({ client: db })
+      .result({ NoteId: "n1", title: "Ada 2" });
+
+    expect(outcome._tag).toBe("Committed");
+    expect(one.get("n1")?.title).toBe("Ada 2");
+    expect(titled.get("n1")?.title).toBe("Ada 2");
+  });
+
+  it("f(entity not mapping the command's aggregate, feed silent) → settles through the feed", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 100 });
+    const shelf = observe<Book>(db, books.list({ account: "acc-1" }), cleanup);
+
+    await ready(shelf);
+    server.wire.mute(true);
+
+    const outcome = await books.retitleNote
+      .with({ client: db })
+      .result({ NoteId: "n1", title: "Ada 2" });
+
+    expect(outcome._tag).toBe("Unconfirmed");
+    server.wire.mute(false);
+  });
+
   it("f(rejected retitle) → the optimistic edit rolls back; nothing is held", async () => {
     const server = await open();
 

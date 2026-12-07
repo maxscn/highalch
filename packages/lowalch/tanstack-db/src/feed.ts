@@ -60,6 +60,8 @@ export class Subscription {
   private recoveries = 0;
   private readonly listeners = new Set<Subset>();
   private readonly waiters = new Map<string, Set<Waiter>>();
+  /** The entities whose entries of an awaited command arrived, by command id. */
+  private readonly reached = new Map<string, Set<string>>();
   private readonly cursors = new Set<{ readonly cursor: number; readonly waiter: Waiter }>();
   private caughtUp = Deferred.makeUnsafe<void, TaggedFailure | Defect>();
   private fiber: Fiber.Fiber<void> | undefined;
@@ -121,8 +123,8 @@ export class Subscription {
 
     return {
       confirmed: Deferred.await(waiter),
-      /** Whether the feed delivered the command (or passed it) already. */
-      delivered: () => Deferred.isDoneUnsafe(waiter),
+      /** Whether an entry of the command for this entity arrived already. */
+      reached: (entity: string) => this.reached.get(commandId)?.has(entity) ?? false,
       passed: (cursor: number) => {
         if (Deferred.isDoneUnsafe(waiter)) return;
         if (this.seq >= cursor) {
@@ -136,8 +138,10 @@ export class Subscription {
       cancel: () => {
         known.delete(waiter);
 
-        if (known.size === 0 && this.waiters.get(commandId) === known)
+        if (known.size === 0 && this.waiters.get(commandId) === known) {
           this.waiters.delete(commandId);
+          this.reached.delete(commandId);
+        }
 
         for (const entry of this.cursors) if (entry.waiter === waiter) this.cursors.delete(entry);
 
@@ -158,6 +162,7 @@ export class Subscription {
     for (const waiter of this.waiters.values()) for (const each of waiter) confirm(each, false);
 
     this.waiters.clear();
+    this.reached.clear();
     this.cursors.clear();
 
     if (fiber) return Effect.runPromise(Fiber.interrupt(fiber));
@@ -196,6 +201,14 @@ export class Subscription {
         );
 
         commands.push(commandId);
+
+        if (this.waiters.has(commandId))
+          for (const name of Option.toArray(entityOf(frame.event))) {
+            const reached = this.reached.get(commandId) ?? new Set<string>();
+
+            reached.add(name);
+            this.reached.set(commandId, reached);
+          }
 
         if (Option.isNone(entity)) continue;
 
@@ -338,6 +351,7 @@ export class Subscription {
     for (const waiter of this.waiters.values()) for (const each of waiter) confirm(each, false);
 
     this.waiters.clear();
+    this.reached.clear();
 
     for (const subset of this.listeners) subset.stopped(error);
   }
