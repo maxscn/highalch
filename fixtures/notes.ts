@@ -5,6 +5,8 @@ import {
   CreateBook,
   CreateNote,
   DeleteNote,
+  DiscardNote,
+  DraftNote,
   MoveNote,
   NoteById,
   NoteRows,
@@ -13,9 +15,12 @@ import {
   NotesByCursor,
   NotesByTitle,
   NoteStats,
+  NoteTitleRows,
+  NoteTitles,
   PinNote,
   RenameBook,
   RenameNote,
+  RetitleNote,
   TouchNote,
 } from "./notebook";
 
@@ -54,8 +59,8 @@ export const notes = LowAlch.collection(NoteRows, {
       }),
     }),
     rename: LowAlch.updates(RenameNote),
-    // Settle at the reply, which shows the row (the aggregate's state after the command).
-    created: LowAlch.inserts(CreateNote, {
+    // Settle at the reply, which carries the command's events.
+    draft: LowAlch.inserts(DraftNote, {
       row: (input, key) => ({
         NoteId: key,
         account: input.account,
@@ -63,9 +68,9 @@ export const notes = LowAlch.collection(NoteRows, {
         title: input.title,
         pinned: false,
       }),
-      confirm: ({ note }) => note,
     }),
-    renamed: LowAlch.updates(RenameNote, { confirm: ({ note }) => note }),
+    retitle: LowAlch.updates(RetitleNote),
+    discard: LowAlch.deletes(DiscardNote),
     move: LowAlch.updates(MoveNote),
     pin: LowAlch.edits(PinNote, {
       change: (draft, input) => {
@@ -86,6 +91,11 @@ export const books = LowAlch.collection(BookRows, {
     }),
     rename: LowAlch.updates(RenameBook),
   },
+});
+
+/** The third entity on the feed: note titles, mapped from the note aggregate too. */
+export const noteTitles = LowAlch.collection(NoteTitleRows, {
+  queries: { list: LowAlch.read(NoteTitles).all() },
 });
 
 /** Not an entity: one row per input, no feed. */

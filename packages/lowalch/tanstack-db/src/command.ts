@@ -132,8 +132,6 @@ export type Edit = {
   readonly apply: (subsets: ReadonlyArray<Subset>, call: CallOf) => number;
   /** For `updates`: the input a paced call sends for a merged row. */
   readonly paced: Option.Option<(row: Entity) => Input>;
-  /** The row a call's reply confirms: the call then settles at the reply (`confirm`). */
-  readonly confirm: Option.Option<(reply: unknown, input: Input) => Entity | null>;
 };
 
 /** A resolved call, as the runtime handles it: what is sent, and the row key it addresses. */
@@ -154,6 +152,71 @@ const ruled = (name: string, error: TaggedFailure): TaggedFailure | Defect => {
 
 const typed = (error: unknown): error is TaggedFailure =>
   !(error instanceof Defect) && Predicate.hasProperty(error, "_tag");
+
+/**
+ * Shows a command's committed events, as its reply carries them, in the ready subsets of every
+ * entity that maps them from the command's aggregate into this client's scope, held until the feed
+ * delivers them. An entity whose changes arrive later (`cause`) waits for the feed.
+ */
+const showReplied = (
+  connection: Connection,
+  subsets: ReadonlyArray<Subset>,
+  command: Domain.Command.Any,
+  call: CallOf,
+  receipt: { readonly stream: string; readonly version: number },
+  events: ReadonlyArray<Rows.WriterPayload>,
+  commandId: string,
+) => {
+  const at = DateTime.makeUnsafe(connection.clock.currentTimeMillisUnsafe());
+  const instance = new command(call.input);
+  const known = new Map<string, ReadonlyArray<Rows.Change<Row>>>();
+
+  const changesOf = (entity: Rows.Any): ReadonlyArray<Rows.Change<Row>> => {
+    const aggregate = entity.writer.from.find(
+      (source): source is Aggregate.Any =>
+        source.kind === "Aggregate" && source.definition.commands.includes(command),
+    );
+    if (!aggregate || entity.rows.deferred) return [];
+
+    // The instance the server routed the command to: the aggregate's `keyOf` of its input.
+    const id = Aggregate.targetOf(aggregate, instance);
+    if (id === undefined) return [];
+
+    const name = aggregate.aggregateName;
+    const source = Aggregate.makeRef(aggregate, id);
+    const first = receipt.version - events.length + 1;
+
+    return events.flatMap((event, index) => {
+      if (!entity.writer.handles(name, Rows.tagOf(event))) return [];
+
+      const input = {
+        event,
+        source,
+        state: undefined,
+        envelope: {
+          id,
+          stream: receipt.stream,
+          seq: first + index,
+          at,
+          commandId,
+          correlationId: commandId,
+        },
+      };
+
+      if (entity.writer.scope(name, input) !== connection.scope) return [];
+
+      return entity.writer.changes(name, input);
+    });
+  };
+
+  for (const subset of subsets) {
+    const name = subset.entity.entityName;
+    const changes = known.get(name) ?? changesOf(subset.entity);
+
+    known.set(name, changes);
+    subset.confirm(changes, commandId);
+  }
+};
 
 /**
  * Sends one call with `commandId` and settles once the feed delivered its change, the feed
@@ -188,15 +251,12 @@ export const persist = <A>(
 
         if (!entity) return Option.some(settled.Committed(receipt));
 
-        const replied = Option.flatMap(edit.confirm, (confirm) =>
-          Option.fromNullishOr(confirm(receipt.reply, call.input)),
-        );
+        const replied = Rows.eventsOf(command, receipt.reply);
 
-        // The reply shows the row: it is shown now, unless the feed already delivered the command.
-        if (Option.isSome(replied)) {
-          if (!(waiter && waiter.delivered()))
-            for (const subset of connection.ready(entity.entityName))
-              subset.confirm(replied.value, commandId);
+        // The reply carries the command's events: they show now, unless the feed delivered them.
+        if (Option.isSome(replied) && waiter && feed && !entity.rows.deferred) {
+          if (!waiter.delivered())
+            showReplied(connection, feed.shown, command, call, receipt, replied.value, commandId);
 
           return Option.some(settled.Committed(receipt));
         }

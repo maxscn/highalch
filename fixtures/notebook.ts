@@ -56,14 +56,12 @@ export class CreateNote extends Domain.Command("CreateNote", {
   },
   events: [NoteCreated],
   rejects: [NoteExists],
-  reply: { note: Schema.NullOr(Note) },
 }) {}
 
 export class RenameNote extends Domain.Command("RenameNote", {
   input: { NoteId: Schema.String, title: Schema.String },
   events: [NoteChanged],
   rejects: [NoteMissing, NoteLocked],
-  reply: { note: Schema.NullOr(Note) },
 }) {}
 
 export class MoveNote extends Domain.Command("MoveNote", {
@@ -84,6 +82,35 @@ export class DeleteNote extends Domain.Command("DeleteNote", {
   rejects: [NoteMissing],
 }) {}
 
+/** `CreateNote`, replying with its events: a call settles at the reply. */
+export class DraftNote extends Domain.Command("DraftNote", {
+  input: {
+    NoteId: Schema.String,
+    account: Schema.String,
+    BookId: Schema.String,
+    title: Schema.String,
+  },
+  events: [NoteCreated],
+  rejects: [NoteExists],
+  reply: LowAlch.Events(NoteCreated),
+}) {}
+
+/** `RenameNote`, replying with its events. */
+export class RetitleNote extends Domain.Command("RetitleNote", {
+  input: { NoteId: Schema.String, title: Schema.String },
+  events: [NoteChanged],
+  rejects: [NoteMissing, NoteLocked],
+  reply: LowAlch.Events(NoteChanged),
+}) {}
+
+/** `DeleteNote`, replying with its events. */
+export class DiscardNote extends Domain.Command("DiscardNote", {
+  input: { NoteId: Schema.String },
+  events: [NoteDeleted],
+  rejects: [NoteMissing],
+  reply: LowAlch.Events(NoteDeleted),
+}) {}
+
 /** Accepted and changes nothing: a command with no rows to edit. */
 export class TouchNote extends Domain.Command("TouchNote", {
   input: { NoteId: Schema.String },
@@ -98,33 +125,53 @@ const changed = (state: typeof NoteState.Type, change: Partial<Note>) =>
     onSome: (note) => [new NoteChanged({ note: { ...note, ...change } })],
   });
 
+const created = (
+  state: typeof NoteState.Type,
+  { NoteId, account, BookId, title }: Omit<Note, "pinned">,
+) => {
+  if (state.note) return new NoteExists();
+
+  return [new NoteCreated({ note: { NoteId, account, BookId, title, pinned: false } })];
+};
+
+const renamed = (state: typeof NoteState.Type, title: string) => {
+  if (title === "locked") return new NoteLocked({ title });
+
+  return changed(state, { title });
+};
+
+const deleted = (state: typeof NoteState.Type) =>
+  Option.match(Option.fromNullishOr(state.note), {
+    onNone: () => new NoteMissing(),
+    onSome: (note) => [new NoteDeleted({ NoteId: note.NoteId, account: note.account })],
+  });
+
 export class NoteAggregate extends Domain.Aggregate("Note", {
   id: Schema.String,
   state: NoteState,
   initial: { note: null },
-  commands: [CreateNote, RenameNote, MoveNote, PinNote, DeleteNote, TouchNote],
+  commands: [
+    CreateNote,
+    RenameNote,
+    MoveNote,
+    PinNote,
+    DeleteNote,
+    TouchNote,
+    DraftNote,
+    RetitleNote,
+    DiscardNote,
+  ],
   keyOf: (command) => command.NoteId,
   decide: {
-    CreateNote: (state, command) => {
-      if (state.note) return new NoteExists();
-
-      const { NoteId, account, BookId, title } = command;
-
-      return [new NoteCreated({ note: { NoteId, account, BookId, title, pinned: false } })];
-    },
-    RenameNote: (state, command) => {
-      if (command.title === "locked") return new NoteLocked({ title: command.title });
-
-      return changed(state, { title: command.title });
-    },
+    CreateNote: (state, command) => created(state, command),
+    RenameNote: (state, command) => renamed(state, command.title),
     MoveNote: (state, command) => changed(state, { BookId: command.BookId }),
     PinNote: (state, command) => changed(state, { pinned: command.pinned }),
-    DeleteNote: (state) =>
-      Option.match(Option.fromNullishOr(state.note), {
-        onNone: () => new NoteMissing(),
-        onSome: (note) => [new NoteDeleted({ NoteId: note.NoteId, account: note.account })],
-      }),
+    DeleteNote: (state) => deleted(state),
     TouchNote: () => [],
+    DraftNote: (state, command) => created(state, command),
+    RetitleNote: (state, command) => renamed(state, command.title),
+    DiscardNote: (state) => deleted(state),
   },
   evolve: {
     NoteCreated: (_state, event) => ({ note: event.note }),
@@ -132,9 +179,10 @@ export class NoteAggregate extends Domain.Aggregate("Note", {
     NoteDeleted: () => ({ note: null }),
   },
   reply: {
-    CreateNote: ({ note }) => ({ note }),
-    RenameNote: ({ note }) => ({ note }),
     TouchNote: () => ({ touched: true }),
+    DraftNote: LowAlch.replied,
+    RetitleNote: LowAlch.replied,
+    DiscardNote: LowAlch.replied,
   },
 }) {}
 
@@ -156,6 +204,32 @@ export class NoteRows extends LowAlch.Rows("NoteRows", {
   on: {
     NoteCreated: (event) => LowAlch.upserted(event.note),
     NoteChanged: (event) => LowAlch.upserted(event.note),
+    NoteDeleted: (event) => LowAlch.removed(event.NoteId),
+  },
+}) {}
+
+/** A note's title: a second entity mapped from the note aggregate. */
+export const NoteTitle = Schema.Struct({
+  NoteId: Schema.String,
+  account: Schema.String,
+  title: Schema.String,
+});
+
+export type NoteTitle = typeof NoteTitle.Type;
+
+const titleOf = ({ NoteId, account, title }: Note): NoteTitle => ({ NoteId, account, title });
+
+/** The third entity on the feed: note titles, from the same events as `NoteRows`. */
+export class NoteTitleRows extends LowAlch.Rows("NoteTitleRows", {
+  feed: NotebookChanges,
+  row: NoteTitle,
+  key: "NoteId",
+  from: [NoteAggregate],
+  scope: ({ event }) =>
+    Predicate.isTagged(event, "NoteDeleted") ? event.account : event.note.account,
+  on: {
+    NoteCreated: (event) => LowAlch.upserted(titleOf(event.note)),
+    NoteChanged: (event) => LowAlch.upserted(titleOf(event.note)),
     NoteDeleted: (event) => LowAlch.removed(event.NoteId),
   },
 }) {}
@@ -226,11 +300,11 @@ const NotebookWriterBase: ReturnType<
   typeof LowAlch.Projection<
     "NotebookChanges",
     typeof NotebookChanges,
-    readonly [typeof NoteRows, typeof BookRows]
+    readonly [typeof NoteRows, typeof BookRows, typeof NoteTitleRows]
   >
 > = LowAlch.Projection("NotebookChanges", {
   feed: NotebookChanges,
-  entities: [NoteRows, BookRows],
+  entities: [NoteRows, BookRows, NoteTitleRows],
 });
 
 export class NotebookWriter extends NotebookWriterBase {}
@@ -339,6 +413,12 @@ export class WrappedNotes extends Domain.Query("WrappedNotes", {
   rejects: [QueryRefused],
 }) {}
 
+export class NoteTitles extends Domain.Query("NoteTitles", {
+  input: { account: Schema.String },
+  success: Schema.Array(NoteTitle),
+  rejects: [QueryRefused],
+}) {}
+
 export class NoteStats extends Domain.Query("NoteStats", {
   input: { account: Schema.String },
   success: Schema.Struct({ count: Schema.Number }),
@@ -429,6 +509,17 @@ const titlePage = (name: string) =>
 const NotesByTitleLive = NotesByTitle.toLayer(titlePage("NotesByTitle"));
 const WrappedNotesLive = WrappedNotes.toLayer(titlePage("WrappedNotes"));
 
+const NoteTitlesLive = NoteTitles.toLayer(
+  Effect.gen(function* () {
+    const store = yield* NoteStore;
+
+    return ({ account }) =>
+      answer(store, "NoteTitles", (notes) =>
+        notes.filter((note) => note.account === account).map(titleOf),
+      );
+  }),
+);
+
 const NoteStatsLive = NoteStats.toLayer(
   Effect.gen(function* () {
     const store = yield* NoteStore;
@@ -448,6 +539,7 @@ const queries = [
   WrappedNotes,
   NotesByCursor,
   NoteStats,
+  NoteTitles,
   Books,
 ] as const;
 
@@ -664,6 +756,7 @@ export const notebook = () =>
     WrappedNotesLive,
     NotesByCursorLive,
     NoteStatsLive,
+    NoteTitlesLive,
     BooksLive,
     NotebookWriter.layer,
   );
@@ -691,6 +784,7 @@ export const host = async (options: { readonly history?: ReadonlyArray<Seed> } =
     WrappedNotesLive,
     NotesByCursorLive,
     NoteStatsLive,
+    NoteTitlesLive,
     BooksLive,
   ).pipe(Layer.provide(Layer.succeed(NoteStore, store)));
 

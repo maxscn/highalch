@@ -22,6 +22,7 @@ import {
   PinNote,
   QueryRefused,
   RenameNote,
+  RetitleNote,
 } from "../../../../fixtures/notebook";
 import { notes } from "../../../../fixtures/notes";
 import { EntryRows, NotYours } from "../../../../fixtures/ledger";
@@ -469,6 +470,11 @@ export function Commands() {
   expectTypeOf(notes.rename.effect).returns.toEqualTypeOf<
     import("effect").Effect.Effect<LowAlch.Settled<LowAlch.ReplyOf<typeof RenameNote>>, Errors>
   >();
+
+  // An `Events` reply carries the command's events.
+  expectTypeOf<
+    LowAlch.ReplyOf<typeof RetitleNote>["Events"][number]["_tag"]
+  >().toEqualTypeOf<"NoteChanged">();
 
   return null;
 }
