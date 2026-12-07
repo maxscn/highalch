@@ -1,6 +1,6 @@
 {
   "name": "@highalch/tanstack-offline",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Offline steps for HighAlch stories on TanStack DB's offline transactions: storage, tabs and a network the story owns.",
   "keywords": [
     "effect",
