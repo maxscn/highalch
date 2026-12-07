@@ -221,9 +221,10 @@ export type InsertOptions<C extends Domain.Command.Any, P extends object> = {
   /**
    * The created row as the command's reply shows it. With it the call settles `Committed` as soon
    * as the reply arrives: the row is written to the shown subsets and held there against older
-   * feed entries until the feed delivers this command (or the settle timeout passes).
+   * feed entries until the feed delivers this command (or the settle timeout passes). `null`
+   * settles through the feed instead.
    */
-  readonly confirm?: (reply: ReplyOf<C>, input: CommandInput<C>) => P;
+  readonly confirm?: (reply: ReplyOf<C>, input: CommandInput<C>) => P | null;
 };
 
 /** A create, as `inserts` declares it. */
@@ -235,7 +236,7 @@ export class Inserts<C extends Domain.Command.Any, P extends object> {
     readonly command: C,
     readonly pending: (input: CommandInput<C>, key: string) => P,
     readonly addressing: Resolved,
-    readonly confirm: Option.Option<(reply: ReplyOf<C>, input: CommandInput<C>) => P>,
+    readonly confirm: Option.Option<(reply: ReplyOf<C>, input: CommandInput<C>) => P | null>,
   ) {}
 }
 
@@ -252,7 +253,7 @@ export type UpdateOptions<C extends Domain.Command.Any, P extends object> = Addr
    */
   readonly input?: (row: Partial<P>) => CommandInput<C>;
   /** The updated row as the command's reply shows it; settles as `inserts`' `confirm` does. */
-  readonly confirm?: (reply: ReplyOf<C>, input: CommandInput<C>) => P;
+  readonly confirm?: (reply: ReplyOf<C>, input: CommandInput<C>) => P | null;
 };
 
 /** Where an update's row fields are, at runtime, and the row its reply confirms. */
@@ -263,7 +264,7 @@ type Fields = {
 };
 
 /** Reads the confirmed row from a command's reply and input. */
-type Confirm = (reply: unknown, input: Input) => Row;
+type Confirm = (reply: unknown, input: Input) => Row | null;
 
 const plain: Fields = { fields: Option.none(), input: Option.none(), confirm: Option.none() };
 

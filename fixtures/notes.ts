@@ -63,25 +63,9 @@ export const notes = LowAlch.collection(NoteRows, {
         title: input.title,
         pinned: false,
       }),
-      confirm: ({ note }, input) =>
-        note ?? {
-          NoteId: input.NoteId,
-          account: input.account,
-          BookId: input.BookId,
-          title: input.title,
-          pinned: false,
-        },
+      confirm: ({ note }) => note,
     }),
-    renamed: LowAlch.updates(RenameNote, {
-      confirm: ({ note }, input) =>
-        note ?? {
-          NoteId: input.NoteId,
-          account: "",
-          BookId: "",
-          title: input.title,
-          pinned: false,
-        },
-    }),
+    renamed: LowAlch.updates(RenameNote, { confirm: ({ note }) => note }),
     move: LowAlch.updates(MoveNote),
     pin: LowAlch.edits(PinNote, {
       change: (draft, input) => {

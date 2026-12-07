@@ -133,7 +133,7 @@ export type Edit = {
   /** For `updates`: the input a paced call sends for a merged row. */
   readonly paced: Option.Option<(row: Entity) => Input>;
   /** The row a call's reply confirms: the call then settles at the reply (`confirm`). */
-  readonly confirm: Option.Option<(reply: unknown, input: Input) => Entity>;
+  readonly confirm: Option.Option<(reply: unknown, input: Input) => Entity | null>;
 };
 
 /** A resolved call, as the runtime handles it: what is sent, and the row key it addresses. */
@@ -188,14 +188,15 @@ export const persist = <A>(
 
         if (!entity) return Option.some(settled.Committed(receipt));
 
-        // The reply shows the row: it is shown now, unless the feed already delivered the command.
-        if (Option.isSome(edit.confirm)) {
-          if (!(waiter && waiter.delivered())) {
-            const row = edit.confirm.value(receipt.reply, call.input);
+        const replied = Option.flatMap(edit.confirm, (confirm) =>
+          Option.fromNullishOr(confirm(receipt.reply, call.input)),
+        );
 
+        // The reply shows the row: it is shown now, unless the feed already delivered the command.
+        if (Option.isSome(replied)) {
+          if (!(waiter && waiter.delivered()))
             for (const subset of connection.ready(entity.entityName))
-              subset.confirm(row, commandId);
-          }
+              subset.confirm(replied.value, commandId);
 
           return Option.some(settled.Committed(receipt));
         }

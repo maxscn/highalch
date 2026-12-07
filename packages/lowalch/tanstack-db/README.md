@@ -249,7 +249,8 @@ handler reads it from the state after the command), `confirm: (reply, input) => 
 create or update at the reply instead of the feed. The row is written to the loaded subsets that
 show it and held there: answers show it, and feed entries of other commands for that row are
 dropped, until the feed delivers this command (or `settleTimeout` passes). Use it when the feed
-lags behind the aggregate, such as a feed published after slower projections.
+lags behind the aggregate, such as a feed published after slower projections. A `confirm` that
+answers `null` settles through the feed as usual.
 
 ```ts
 create: LowAlch.inserts(CreateCustomer, {
