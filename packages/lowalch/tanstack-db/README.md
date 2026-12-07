@@ -267,7 +267,8 @@ rows are dropped, until the feed delivers this command. A hold that `settleTimeo
 dropped an entry reloads its subset. Use it when the feed lags behind the aggregate, such as a
 feed published after slower projections. An entity that declares `cause` (its changes arrive
 later, under another command) still waits for the feed, and so does a call whose own entity
-declares it.
+declares it or does not map the command's aggregate directly (a view-sourced entity, say). An
+entity whose entry of the command arrived before the reply keeps what the feed showed.
 
 **Creates.** The pending row needs its key before the server answers, so `inserts` chooses it on
 the client: `key(input)` when declared (a key the caller can predict from the input), else the

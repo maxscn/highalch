@@ -90,6 +90,9 @@ export const books = LowAlch.collection(BookRows, {
       row: (input, key) => ({ BookId: key, account: input.account, name: input.name }),
     }),
     rename: LowAlch.updates(RenameBook),
+    // A note command on the book entity, which does not map the note aggregate: its reply's
+    // events cannot rebuild a book row, so it settles through the feed.
+    retitleNote: LowAlch.sends(RetitleNote, { key: (input) => input.NoteId }),
   },
 });
 

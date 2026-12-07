@@ -153,6 +153,13 @@ const ruled = (name: string, error: TaggedFailure): TaggedFailure | Defect => {
 const typed = (error: unknown): error is TaggedFailure =>
   !(error instanceof Defect) && Predicate.hasProperty(error, "_tag");
 
+/** The aggregate an entity maps directly whose commands include `command`, if any. */
+const aggregateOf = (entity: Rows.Any, command: Domain.Command.Any) =>
+  entity.writer.from.find(
+    (source): source is Aggregate.Any =>
+      source.kind === "Aggregate" && source.definition.commands.includes(command),
+  );
+
 /**
  * Shows a command's committed events, as its reply carries them, in the ready subsets of every
  * entity that maps them from the command's aggregate into this client's scope, held until the feed
@@ -172,10 +179,7 @@ const showReplied = (
   const known = new Map<string, ReadonlyArray<Rows.Change<Row>>>();
 
   const changesOf = (entity: Rows.Any): ReadonlyArray<Rows.Change<Row>> => {
-    const aggregate = entity.writer.from.find(
-      (source): source is Aggregate.Any =>
-        source.kind === "Aggregate" && source.definition.commands.includes(command),
-    );
+    const aggregate = aggregateOf(entity, command);
     if (!aggregate || entity.rows.deferred) return [];
 
     // The instance the server routed the command to: the aggregate's `keyOf` of its input.
@@ -253,10 +257,18 @@ export const persist = <A>(
 
         const replied = Rows.eventsOf(command, receipt.reply);
 
-        // The reply carries the command's events: they show now, unless the feed delivered them.
-        if (Option.isSome(replied) && waiter && feed && !entity.rows.deferred) {
-          if (!waiter.delivered())
-            showReplied(connection, feed.shown, command, call, receipt, replied.value, commandId);
+        // The reply carries the command's events, from which the entity's own rows follow: they
+        // show now in every entity whose entries of the command have not arrived yet.
+        if (
+          Option.isSome(replied) &&
+          waiter &&
+          feed &&
+          !entity.rows.deferred &&
+          aggregateOf(entity, command)
+        ) {
+          const pending = feed.shown.filter((subset) => !waiter.reached(subset.entity.entityName));
+
+          showReplied(connection, pending, command, call, receipt, replied.value, commandId);
 
           return Option.some(settled.Committed(receipt));
         }
@@ -387,10 +399,7 @@ const predict = (
   const entity = Option.getOrUndefined(edit.entity);
   if (!entity?.rows.state) return;
 
-  const aggregate = entity.writer.from.find(
-    (source): source is Aggregate.Any =>
-      source.kind === "Aggregate" && source.definition.commands.includes(command),
-  );
+  const aggregate = aggregateOf(entity, command);
   if (!aggregate) return;
 
   const row = subsets
