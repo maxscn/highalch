@@ -33,6 +33,57 @@ export const removed = (key: string): Change<never> => changes.Removed({ key });
 /** Whether a change removes a row. */
 export const isRemoved = changes.$is("Removed");
 
+// ---------------------------------------------------------------- a reply that carries events
+
+/** The `Events` schemas `Events` made: a command whose reply holds one confirms from it. */
+const replies = new WeakSet<Schema.Top>();
+
+/**
+ * A command reply that carries the events the command committed: `reply: LowAlch.Events(...)`,
+ * listing the command's events, with `LowAlch.replied` as the aggregate's reply handler. A call
+ * of such a command settles `Committed` when the reply arrives: every entity on its feed that maps
+ * the aggregate's events shows their changes at once, held against older feed entries until the
+ * feed delivers the command (or the settle timeout passes).
+ */
+export const Events = <const Es extends readonly [Domain.Event.Any, ...Array<Domain.Event.Any>]>(
+  ...events: Es
+) => {
+  const schema = Schema.Array(Schema.Union(events));
+
+  replies.add(schema);
+
+  return { Events: schema };
+};
+
+/**
+ * The aggregate reply handler of an `Events` reply: the events the command committed.
+ * SAFETY: an aggregate commits only the events its command declares, which `Events` lists.
+ */
+export const replied = (
+  _state: unknown,
+  events: ReadonlyArray<unknown>,
+): { readonly Events: ReadonlyArray<never> } => ({ Events: events as ReadonlyArray<never> });
+
+/** The events a call's reply carries, when its command replies with `Events`. */
+export const eventsOf = (
+  command: Domain.Command.Any,
+  reply: unknown,
+): Option.Option<ReadonlyArray<WriterPayload>> => {
+  const reads = command.reply;
+
+  if (!Predicate.hasProperty(reads, "fields")) return Option.none();
+
+  const fields = reads.fields;
+
+  if (!Predicate.hasProperty(fields, "Events")) return Option.none();
+
+  if (!replies.has(fields.Events as Schema.Top)) return Option.none();
+
+  if (!Predicate.hasProperty(reply, "Events") || !Array.isArray(reply.Events)) return Option.none();
+
+  return Option.some(reply.Events);
+};
+
 /** A string Schema: the value that keys one feed, such as an account key. */
 export type ScopeSchema = Schema.Top & { readonly Type: string; readonly Encoded: string };
 
@@ -250,7 +301,8 @@ export const nameOf = (source: ViewModule.Source): string =>
     ? String(source.aggregateName)
     : String(source.viewName);
 
-const tagOf = (event: WriterPayload) =>
+/** The tag of a source event. */
+export const tagOf = (event: WriterPayload) =>
   Predicate.hasProperty(event, "_tag") ? String(event._tag) : "";
 
 const list = <A>(answer: A | ReadonlyArray<A> | undefined): ReadonlyArray<A> => {

@@ -9,7 +9,7 @@
  */
 import type * as Domain from "@alchemy.run/domain";
 
-export { Feed, Rows, Projection, upserted, removed } from "./server";
+export { Feed, Rows, Projection, upserted, removed, Events, replied } from "./server";
 
 export type {
   AnyFeed,

@@ -83,8 +83,11 @@ export class Subset {
   private readonly reported: Array<TaggedFailure | Defect> = [];
   private synced = new Map<string, Row>();
   private triggers: Array<Delivered> = [];
-  /** Rows a command's reply confirmed, by key, shown over older entries until the feed delivers it. */
-  private readonly held = new Map<string, Delivered>();
+  /**
+   * Changes a command's reply confirmed, by key, shown over older entries until the feed delivers
+   * the command; `dropped` once an older entry was left out for it.
+   */
+  private readonly held = new Map<string, { readonly entry: Delivered; dropped: boolean }>();
   private deliveries = 0;
   private buffer: Array<Delivered> | undefined;
   private discarded = 0;
@@ -230,12 +233,16 @@ export class Subset {
    */
   receive = (entries: ReadonlyArray<Delivered>) => {
     const delivered = entries.filter(({ commandId, change }) => {
-      const key = Rows.isRemoved(change) ? change.key : this.keyOf(change.row);
+      const key = this.changed(change);
       const hold = this.held.get(key);
 
       if (!hold) return true;
 
-      if (hold.commandId !== commandId) return false;
+      if (hold.entry.commandId !== commandId) {
+        hold.dropped = true;
+
+        return false;
+      }
 
       this.held.delete(key);
 
@@ -256,29 +263,44 @@ export class Subset {
     this.patch(delivered);
   };
 
+  /** The key of the row a change touches. */
+  private changed(change: Rows.Change<Row>) {
+    if (Rows.isRemoved(change)) return change.key;
+
+    return this.keyOf(change.row);
+  }
+
   /**
-   * Shows the row a command's reply confirmed and holds it: answers show it, and entries of other
-   * commands are dropped, until the feed delivers the command or the settle timeout passes.
+   * Shows the changes a command's reply confirmed and holds them: answers show them, and entries
+   * of other commands for the same rows are dropped, until the feed delivers the command or the
+   * settle timeout passes. A hold that expires after dropping an entry reloads the subset.
    */
-  confirm = (row: Row, commandId: string) => {
-    if (this.stopping || !this.ready) return;
+  confirm = (changes: ReadonlyArray<Rows.Change<Row>>, commandId: string) => {
+    if (this.stopping || !this.ready || changes.length === 0) return;
 
-    const key = this.keyOf(row);
-    const hold: Delivered = { seq: 0, commandId, change: Rows.upserted(row) };
+    const holds = changes.map((change) => ({
+      key: this.changed(change),
+      hold: { entry: { seq: 0, commandId, change }, dropped: false },
+    }));
 
-    this.held.set(key, hold);
+    for (const { key, hold } of holds) this.held.set(key, hold);
+
     this.connection.fork(
       Effect.sleep(this.connection.settleTimeout).pipe(
         Effect.andThen(
           Effect.sync(() => {
-            if (this.held.get(key) === hold) this.held.delete(key);
+            const expired = holds.filter(({ key, hold }) => this.held.get(key) === hold);
+
+            for (const { key } of expired) this.held.delete(key);
+
+            if (expired.some(({ hold }) => hold.dropped)) this.schedule();
           }),
         ),
         Effect.provideService(waitKind, "settle"),
       ),
       this.scope,
     );
-    this.patch([hold]);
+    this.patch(holds.map(({ hold }) => hold.entry));
   };
 
   /** Applies changes to the shown rows in one sync transaction. */
@@ -521,7 +543,12 @@ export class Subset {
   private write(rows: Map<string, Row>) {
     const { begin, write, commit, markReady, reportHealthy } = this.params;
 
-    apply(rows, [...this.held.values()], this, (key) => this.collection.has(key));
+    apply(
+      rows,
+      [...this.held.values()].map(({ entry }) => entry),
+      this,
+      (key) => this.collection.has(key),
+    );
 
     begin({ snapshot: true });
 

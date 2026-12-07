@@ -9,7 +9,7 @@
  * import * as LowAlch from "@lowalch/tanstack-db/server";
  * ```
  */
-export { Feed, Rows, Projection, upserted, removed } from "./rows.ts";
+export { Feed, Rows, Projection, upserted, removed, Events, replied } from "./rows.ts";
 
 export type {
   AnyFeed,

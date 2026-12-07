@@ -90,6 +90,11 @@ export class Subscription {
     return this.stop();
   };
 
+  /** The ready subsets listening, of every entity on the feed. */
+  get shown(): ReadonlyArray<Subset> {
+    return [...this.listeners].filter((subset) => subset.ready);
+  }
+
   /** Whether any subset listens: the subscription then delivers every entry of its scope. */
   get active() {
     return this.listeners.size > 0 && Option.isNone(this.failed);

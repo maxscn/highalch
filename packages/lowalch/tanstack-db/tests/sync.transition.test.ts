@@ -41,6 +41,7 @@ import {
   NotebookWriter,
   NoteLocked,
   NoteRows,
+  NoteTitleRows,
   NotesApi,
   Notes,
   NotesByCursor,
@@ -50,8 +51,9 @@ import {
   transport,
   type Book,
   type Note,
+  type NoteTitle,
 } from "../../../../fixtures/notebook";
-import { books, notes, stats, touch } from "../../../../fixtures/notes";
+import { books, notes, noteTitles, stats, touch } from "../../../../fixtures/notes";
 
 const cleanup: Array<() => Promise<void>> = [];
 
@@ -159,7 +161,8 @@ describe("f(subsets, load)", () => {
           events: (...args) =>
             api.NotebookChanges.events(...args).pipe(
               Stream.tap((frame) =>
-                Domain.Read.isEvent(frame) && frame.envelope.seq > 3
+                // Each note write appends two entries: its note and its title.
+                Domain.Read.isEvent(frame) && frame.envelope.seq > 6
                   ? Effect.promise(() => {
                       delayed.resolve();
                       return gate.promise;
@@ -1933,7 +1936,7 @@ describe("f(one feed, two entities)", () => {
     expect(NotebookWriter.definition.writes).toEqual([NotebookChanges]);
     expect(NotebookWriter.definition.writes?.[0]).toBe(NotebookChanges);
     expect(NotebookWriter.definition.key).toBe(NotebookChanges.feed.scope);
-    expect(NotebookWriter.entities).toEqual([NoteRows, BookRows]);
+    expect(NotebookWriter.entities).toEqual([NoteRows, BookRows, NoteTitleRows]);
   });
 
   it("f(notes and books subsets, server changes to both) → one subscription; each entity's subsets get only their rows", async () => {
@@ -2055,18 +2058,21 @@ describe("f(deployment with history, feed projection added)", () => {
     for (let tries = 0; tries < 200; tries += 1) {
       const [first, second] = await Promise.all([server.entries("acc-1"), server.entries("acc-2")]);
 
-      if (first.length === 2 && second.length === 2) break;
+      if (first.length === 4 && second.length === 4) break;
 
       await tick(10);
     }
 
     const replayed = await server.entries("acc-1");
 
+    // Each note replays as two entries: its note and its title.
     expect(replayed.map((entry) => [entry.envelope.seq, entry.event._tag])).toEqual([
       [1, "NotebookChanges.Upserted"],
       [2, "NotebookChanges.Upserted"],
+      [3, "NotebookChanges.Upserted"],
+      [4, "NotebookChanges.Upserted"],
     ]);
-    expect(await server.entries("acc-2")).toHaveLength(2);
+    expect(await server.entries("acc-2")).toHaveLength(4);
 
     const db = account(server, "acc-1", cleanup);
     const list = observe<Note>(db, notes.list({ account: "acc-1" }), cleanup);
@@ -2081,7 +2087,7 @@ describe("f(deployment with history, feed projection added)", () => {
 
     expect(outcome).toMatchObject({ _tag: "Committed" });
     expect(list.get("n2")?.title).toBe("Bob 2");
-    expect((await server.entries("acc-1", 2)).map((entry) => entry.envelope.seq)).toEqual([3]);
+    expect((await server.entries("acc-1", 4)).map((entry) => entry.envelope.seq)).toEqual([5, 6]);
   });
 });
 
@@ -2466,7 +2472,7 @@ describe("f(client, close)", () => {
             sent.resolve();
             yield* Effect.promise(() => gate.promise);
             replied.resolve();
-            return { reply: { note: null }, stream: "late", version: 1, commits: [] };
+            return { reply: undefined, stream: "late", version: 1, commits: [] };
           }).pipe(Effect.uninterruptible),
       }),
     });
@@ -2930,28 +2936,33 @@ describe("f(client, close)", () => {
   });
 });
 
-describe("f(ready subsets, confirmed command)", () => {
-  it("f(feed silent, confirmed rename) → Committed at the reply; the replied row shows", async () => {
+describe("f(ready subsets, command replying with its events)", () => {
+  it("f(feed silent, retitle) → Committed at the reply; every entity on the feed shows it", async () => {
     const server = await open();
 
     await seed(server, ada);
 
     const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
     const { list, one } = subsets(db);
+    const titled = observe<NoteTitle>(db, noteTitles.list({ account: "acc-1" }), cleanup);
 
-    await ready(list, one);
+    await ready(list, one, titled);
 
     const inOne = history(one, "n1", (note) => note.title);
 
     server.wire.mute(true);
 
-    const outcome = await notes.renamed
+    const outcome = await notes.retitle
       .with({ client: db })
       .result({ NoteId: "n1", title: "Ada 2" });
 
-    expect(outcome).toMatchObject({ _tag: "Committed", reply: { note: { title: "Ada 2" } } });
+    expect(outcome).toMatchObject({
+      _tag: "Committed",
+      reply: { Events: [{ _tag: "NoteChanged", note: { title: "Ada 2" } }] },
+    });
     expect(one.get("n1")?.title).toBe("Ada 2");
     expect(list.get("n1")?.title).toBe("Ada 2");
+    expect(titled.get("n1")?.title).toBe("Ada 2");
 
     await tick(50);
 
@@ -2960,7 +2971,7 @@ describe("f(ready subsets, confirmed command)", () => {
     expect(inOne.every((title) => title === "Ada 2")).toBe(true);
   });
 
-  it("f(feed silent, confirmed create) → Committed at the reply; the replied row stays", async () => {
+  it("f(feed silent, draft) → Committed at the reply; the created row stays", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -2971,7 +2982,7 @@ describe("f(ready subsets, confirmed command)", () => {
     await ready(list);
     server.wire.mute(true);
 
-    const transaction = notes.created.with({ client: db })({
+    const transaction = notes.draft.with({ client: db })({
       account: "acc-1",
       BookId: "b2",
       title: "Bob",
@@ -2989,7 +3000,33 @@ describe("f(ready subsets, confirmed command)", () => {
     server.wire.mute(false);
   });
 
-  it("f(held row, another command's entry) → dropped; the settle timeout ends a hold the feed never confirms", async () => {
+  it("f(feed silent, discard) → Committed at the reply; the row leaves every entity", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
+    const { list } = subsets(db);
+    const titled = observe<NoteTitle>(db, noteTitles.list({ account: "acc-1" }), cleanup);
+
+    await ready(list, titled);
+    server.wire.mute(true);
+
+    const outcome = await notes.discard.with({ client: db }).result({ NoteId: "n1" });
+
+    expect(outcome._tag).toBe("Committed");
+    expect(list.has("n1")).toBe(false);
+    expect(titled.has("n1")).toBe(false);
+
+    // A reload's answer leaves the removed row out too.
+    for (const subset of connectionOf(db).ready(NoteTitleRows.entityName)) subset.schedule();
+    await tick(50);
+
+    expect(titled.has("n1")).toBe(false);
+    server.wire.mute(false);
+  });
+
+  it("f(held row, another command's entry) → dropped; the hold's timeout reloads", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -3000,7 +3037,7 @@ describe("f(ready subsets, confirmed command)", () => {
     await ready(one);
     server.wire.mute(true);
 
-    await notes.renamed.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
+    await notes.retitle.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
 
     const [subset] = connectionOf(db).ready(NoteRows.entityName);
     const stale = { ...ada, title: "Stale", pinned: false };
@@ -3015,15 +3052,18 @@ describe("f(ready subsets, confirmed command)", () => {
 
     expect(one.get("n1")?.title).toBe("Ada 2");
 
-    // The muted feed never delivers the rename: the hold ends at the timeout.
-    server.wire.mute(false);
-    await tick(300);
-    await notes.rename.with({ client: db }).result({ NoteId: "n1", title: "Ada 3" });
+    // The muted feed never delivers the retitle: the hold ends at the timeout and, as it dropped
+    // an entry, the subset asks again.
+    const asked = server.store.asked.length;
 
-    expect(one.get("n1")?.title).toBe("Ada 3");
+    await tick(400);
+
+    expect(server.store.asked.length).toBeGreaterThan(asked);
+    expect(one.get("n1")?.title).toBe("Ada 2");
+    server.wire.mute(false);
   });
 
-  it("f(feed live, confirmed rename) → the confirming entry ends the hold; later entries apply", async () => {
+  it("f(feed live, retitle) → the command's entry ends the hold; later entries apply", async () => {
     const server = await open();
 
     await seed(server, ada);
@@ -3036,12 +3076,34 @@ describe("f(ready subsets, confirmed command)", () => {
 
     const inOne = history(one, "n1", (note) => note.title);
 
-    await notes.renamed.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
+    await notes.retitle.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
     await tick(50);
     await notes.rename.with({ client: other }).result({ NoteId: "n1", title: "Ada 3" });
     await until(() => one.get("n1")?.title === "Ada 3", "later rename");
 
     expect(inOne.filter((title) => title !== "Ada 2" && title !== "Ada 3")).toEqual([]);
     expect(inOne.lastIndexOf("Ada 2")).toBeLessThan(inOne.indexOf("Ada 3"));
+  });
+
+  it("f(rejected retitle) → the optimistic edit rolls back; nothing is held", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
+    const { one } = subsets(db);
+
+    await ready(one);
+
+    const outcome = await notes.retitle
+      .with({ client: db })
+      .result({ NoteId: "n1", title: "locked" });
+
+    expect(outcome).toBeInstanceOf(NoteLocked);
+    expect(one.get("n1")?.title).toBe("Ada");
+
+    await notes.rename.with({ client: db }).result({ NoteId: "n1", title: "Ada 3" });
+
+    expect(one.get("n1")?.title).toBe("Ada 3");
   });
 });
