@@ -54,6 +54,34 @@ export const notes = LowAlch.collection(NoteRows, {
       }),
     }),
     rename: LowAlch.updates(RenameNote),
+    // Settle at the reply, which shows the row (the aggregate's state after the command).
+    created: LowAlch.inserts(CreateNote, {
+      row: (input, key) => ({
+        NoteId: key,
+        account: input.account,
+        BookId: input.BookId,
+        title: input.title,
+        pinned: false,
+      }),
+      confirm: ({ note }, input) =>
+        note ?? {
+          NoteId: input.NoteId,
+          account: input.account,
+          BookId: input.BookId,
+          title: input.title,
+          pinned: false,
+        },
+    }),
+    renamed: LowAlch.updates(RenameNote, {
+      confirm: ({ note }, input) =>
+        note ?? {
+          NoteId: input.NoteId,
+          account: "",
+          BookId: "",
+          title: input.title,
+          pinned: false,
+        },
+    }),
     move: LowAlch.updates(MoveNote),
     pin: LowAlch.edits(PinNote, {
       change: (draft, input) => {

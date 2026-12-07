@@ -17,7 +17,7 @@ import {
 import type { Defect, TaggedFailure } from "./state";
 import { cursorOf, failureOf, read, waitKind, type Connection } from "./client";
 import { subscriptionOf, type Delivered, type Subscription } from "./feed";
-import type * as Rows from "./rows";
+import * as Rows from "./rows";
 import { apply, rebase, settle } from "./sync-rows";
 import { keyOf, type Answer, type Input, type Row } from "./values";
 
@@ -83,6 +83,8 @@ export class Subset {
   private readonly reported: Array<TaggedFailure | Defect> = [];
   private synced = new Map<string, Row>();
   private triggers: Array<Delivered> = [];
+  /** Rows a command's reply confirmed, by key, shown over older entries until the feed delivers it. */
+  private readonly held = new Map<string, Delivered>();
   private deliveries = 0;
   private buffer: Array<Delivered> | undefined;
   private discarded = 0;
@@ -222,8 +224,24 @@ export class Subset {
     return this.stopping;
   };
 
-  /** Patch ready rows immediately and record the entries for the next answer. */
-  receive = (delivered: ReadonlyArray<Delivered>) => {
+  /**
+   * Patch ready rows immediately and record the entries for the next answer. An entry for a held
+   * row is older than the row unless its command is the one that confirmed it, which ends the hold.
+   */
+  receive = (entries: ReadonlyArray<Delivered>) => {
+    const delivered = entries.filter(({ commandId, change }) => {
+      const key = Rows.isRemoved(change) ? change.key : this.keyOf(change.row);
+      const hold = this.held.get(key);
+
+      if (!hold) return true;
+
+      if (hold.commandId !== commandId) return false;
+
+      this.held.delete(key);
+
+      return true;
+    });
+
     if (this.stopping || delivered.length === 0) return;
 
     if (this.byQuery) {
@@ -235,14 +253,44 @@ export class Subset {
 
     if (!this.ready) return;
 
-    const writes = apply(this.synced, delivered, this, (key) => this.collection.has(key));
+    this.patch(delivered);
+  };
+
+  /**
+   * Shows the row a command's reply confirmed and holds it: answers show it, and entries of other
+   * commands are dropped, until the feed delivers the command or the settle timeout passes.
+   */
+  confirm = (row: Row, commandId: string) => {
+    if (this.stopping || !this.ready) return;
+
+    const key = this.keyOf(row);
+    const hold: Delivered = { seq: 0, commandId, change: Rows.upserted(row) };
+
+    this.held.set(key, hold);
+    this.connection.fork(
+      Effect.sleep(this.connection.settleTimeout).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.held.get(key) === hold) this.held.delete(key);
+          }),
+        ),
+        Effect.provideService(waitKind, "settle"),
+      ),
+      this.scope,
+    );
+    this.patch([hold]);
+  };
+
+  /** Applies changes to the shown rows in one sync transaction. */
+  private patch(changes: ReadonlyArray<Delivered>) {
+    const writes = apply(this.synced, changes, this, (key) => this.collection.has(key));
 
     if (writes.length === 0) return;
 
     this.params.begin();
     for (const write of writes) this.params.write(write);
     void this.params.commit();
-  };
+  }
 
   interrupted = (error: TaggedFailure | Defect) => {
     if (this.ready) this.params.reportError(error);
@@ -469,9 +517,11 @@ export class Subset {
     this.write(patched ?? rows);
   }
 
-  /** Replaces the synced rows with a fresh answer in one sync transaction. */
+  /** Replaces the synced rows with a fresh answer, over which held rows show, in one sync transaction. */
   private write(rows: Map<string, Row>) {
     const { begin, write, commit, markReady, reportHealthy } = this.params;
+
+    apply(rows, [...this.held.values()], this, (key) => this.collection.has(key));
 
     begin({ snapshot: true });
 

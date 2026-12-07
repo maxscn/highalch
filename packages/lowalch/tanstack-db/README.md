@@ -230,19 +230,33 @@ field named like the row key (`CustomerId` above), or the command's `key: (input
 option. A command of an entity whose input has neither is a **compile error** at the `collection`
 declaration (`updates`, `deletes`, `edits`, `sends` and bare commands).
 
-| Declaration                                | What it does                                                           |
-| ------------------------------------------ | ---------------------------------------------------------------------- |
-| `inserts(Cmd, { row, key? })`              | a create: `row(input, key)` is the pending row (checked as a row)      |
-| `updates(Cmd, { key?, fields?, input? }?)` | the input's fields that are row fields replace the row's (not the key) |
-| `deletes(Cmd, { key? }?)`                  | the row leaves every subset                                            |
-| `edits(Cmd, { change, key? })`             | `change(draft, input)` edits a writable draft typed from the row       |
-| `sends(Cmd, { key? }?)` or a bare `Cmd`    | no optimistic change; the command settles through the feed             |
-| `LowAlch.command(Cmd)`                     | not an entity: no row key                                              |
+| Declaration                                          | What it does                                                           |
+| ---------------------------------------------------- | ---------------------------------------------------------------------- |
+| `inserts(Cmd, { row, key?, confirm? })`              | a create: `row(input, key)` is the pending row (checked as a row)      |
+| `updates(Cmd, { key?, fields?, input?, confirm? }?)` | the input's fields that are row fields replace the row's (not the key) |
+| `deletes(Cmd, { key? }?)`                            | the row leaves every subset                                            |
+| `edits(Cmd, { change, key? })`                       | `change(draft, input)` edits a writable draft typed from the row       |
+| `sends(Cmd, { key? }?)` or a bare `Cmd`              | no optimistic change; the command settles through the feed             |
+| `LowAlch.command(Cmd)`                               | not an entity: no row key                                              |
 
 **Nested inputs.** When a command's input holds the row fields under another field
 (`{ value: { CustomerId, … } }`), `updates` declares `fields: (input) => input.value` (the fields a
 call sets) and, for `paced`, `input: (row) => ({ value: row })` (the input sent for a merged row);
 `key: (input) => input.value.CustomerId` names the row.
+
+**Confirmed by the reply.** When the command's reply carries the row (the aggregate's `reply`
+handler reads it from the state after the command), `confirm: (reply, input) => row` settles a
+create or update at the reply instead of the feed. The row is written to the loaded subsets that
+show it and held there: answers show it, and feed entries of other commands for that row are
+dropped, until the feed delivers this command (or `settleTimeout` passes). Use it when the feed
+lags behind the aggregate, such as a feed published after slower projections.
+
+```ts
+create: LowAlch.inserts(CreateCustomer, {
+  row: (input, key) => ({ CustomerId: key, Name: input.Name, Status: "pending" }),
+  confirm: ({ Customer }) => Customer,
+}),
+```
 
 **Creates.** The pending row needs its key before the server answers, so `inserts` chooses it on
 the client: `key(input)` when declared (a key the caller can predict from the input), else the
@@ -394,6 +408,7 @@ customers.addComment({ CustomerId: id, Comment });
   `Api.CommandClient`'s errors for that command, less two LowAlch rules out: `ConsistencyTimeout`
   (it never asks for `"strong"`) and `CommandIdReused` (each call has its own id). Either one
   reaching a call is a bug, so it fails as a `LowAlch.Defect`.
+- A command declared with `confirm` settles `Committed` at the reply, with the replied row shown.
 - If the feed does not deliver within the client's `settleTimeout`, the command settles as
   `Unconfirmed` (the server accepted it) and the entity's subsets reload; it never hangs.
 - `Committed` means the loaded subsets hold the change. When no feed can deliver it (a client

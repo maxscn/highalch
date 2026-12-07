@@ -116,6 +116,8 @@ export class Subscription {
 
     return {
       confirmed: Deferred.await(waiter),
+      /** Whether the feed delivered the command (or passed it) already. */
+      delivered: () => Deferred.isDoneUnsafe(waiter),
       passed: (cursor: number) => {
         if (Deferred.isDoneUnsafe(waiter)) return;
         if (this.seq >= cursor) {
