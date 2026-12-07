@@ -56,12 +56,14 @@ export class CreateNote extends Domain.Command("CreateNote", {
   },
   events: [NoteCreated],
   rejects: [NoteExists],
+  reply: { note: Schema.NullOr(Note) },
 }) {}
 
 export class RenameNote extends Domain.Command("RenameNote", {
   input: { NoteId: Schema.String, title: Schema.String },
   events: [NoteChanged],
   rejects: [NoteMissing, NoteLocked],
+  reply: { note: Schema.NullOr(Note) },
 }) {}
 
 export class MoveNote extends Domain.Command("MoveNote", {
@@ -129,7 +131,11 @@ export class NoteAggregate extends Domain.Aggregate("Note", {
     NoteChanged: (_state, event) => ({ note: event.note }),
     NoteDeleted: () => ({ note: null }),
   },
-  reply: { TouchNote: () => ({ touched: true }) },
+  reply: {
+    CreateNote: ({ note }) => ({ note }),
+    RenameNote: ({ note }) => ({ note }),
+    TouchNote: () => ({ touched: true }),
+  },
 }) {}
 
 const NotebookChangesBase: ReturnType<

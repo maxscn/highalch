@@ -467,7 +467,7 @@ export function Commands() {
     .toEqualTypeOf<LowAlch.InputOf<typeof RenameNote>>();
 
   expectTypeOf(notes.rename.effect).returns.toEqualTypeOf<
-    import("effect").Effect.Effect<LowAlch.Settled<void>, Errors>
+    import("effect").Effect.Effect<LowAlch.Settled<LowAlch.ReplyOf<typeof RenameNote>>, Errors>
   >();
 
   return null;

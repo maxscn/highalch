@@ -17,6 +17,7 @@ import {
   type Edit,
   type InputOf as CommandInput,
   type Paced,
+  type ReplyOf,
 } from "./command";
 import type * as Rows from "./rows";
 import { keyOf as keyIn, type Answer, type Input, type Row } from "./values";
@@ -217,6 +218,13 @@ export type InsertOptions<C extends Domain.Command.Any, P extends object> = {
    * (`crypto.randomUUID()`). It reads the input as the call passed it.
    */
   readonly key?: KeyFn<C>;
+  /**
+   * The created row as the command's reply shows it. With it the call settles `Committed` as soon
+   * as the reply arrives: the row is written to the shown subsets and held there against older
+   * feed entries until the feed delivers this command (or the settle timeout passes). `null`
+   * settles through the feed instead.
+   */
+  readonly confirm?: (reply: ReplyOf<C>, input: CommandInput<C>) => P | null;
 };
 
 /** A create, as `inserts` declares it. */
@@ -228,6 +236,7 @@ export class Inserts<C extends Domain.Command.Any, P extends object> {
     readonly command: C,
     readonly pending: (input: CommandInput<C>, key: string) => P,
     readonly addressing: Resolved,
+    readonly confirm: Option.Option<(reply: ReplyOf<C>, input: CommandInput<C>) => P | null>,
   ) {}
 }
 
@@ -243,15 +252,21 @@ export type UpdateOptions<C extends Domain.Command.Any, P extends object> = Addr
    * `row` holds the row's key and only the fields the merged calls changed.
    */
   readonly input?: (row: Partial<P>) => CommandInput<C>;
+  /** The updated row as the command's reply shows it; settles as `inserts`' `confirm` does. */
+  readonly confirm?: (reply: ReplyOf<C>, input: CommandInput<C>) => P | null;
 };
 
-/** Where an update's row fields are, at runtime. */
+/** Where an update's row fields are, at runtime, and the row its reply confirms. */
 type Fields = {
   readonly fields: Option.Option<(input: Input) => Input>;
   readonly input: Option.Option<(row: Row) => Input>;
+  readonly confirm: Option.Option<Confirm>;
 };
 
-const plain: Fields = { fields: Option.none(), input: Option.none() };
+/** Reads the confirmed row from a command's reply and input. */
+type Confirm = (reply: unknown, input: Input) => Row | null;
+
+const plain: Fields = { fields: Option.none(), input: Option.none(), confirm: Option.none() };
 
 /** An update or a delete of the row a call names, as `updates` or `deletes` declares it. */
 export class Keyed<
@@ -305,7 +320,8 @@ export const inserts = <
 >(
   command: C,
   options: O & InsertOptions<C, P>,
-): Inserts<C, P> => new Inserts(command, options.row, addressing(options));
+): Inserts<C, P> =>
+  new Inserts(command, options.row, addressing(options), Option.fromUndefinedOr(options.confirm));
 
 /**
  * An update: the input's fields that are row fields replace the row's (or those `fields(input)`
@@ -324,6 +340,8 @@ export const updates = <
     fields: Option.fromUndefinedOr(options?.fields as ((input: Input) => Input) | undefined),
     // SAFETY: as above.
     input: Option.fromUndefinedOr(options?.input as ((row: Row) => Input) | undefined),
+    // SAFETY: as above.
+    confirm: Option.fromUndefinedOr(options?.confirm as Confirm | undefined),
   });
 
 /** A delete: the row leaves every subset that shows it. */
@@ -603,7 +621,12 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
   const key = keyOf(entity);
   const { command, declared } = declaredOf(spec);
   const resolve = resolver(declared, fieldOf(field, command));
-  const base = { entity: Option.some(entity), paced: Option.none(), resolve };
+  const base = {
+    entity: Option.some(entity),
+    paced: Option.none(),
+    confirm: Option.none<Confirm>(),
+    resolve,
+  };
 
   if (spec instanceof Inserts) {
     // The created key goes in the input's key field, when the command has one the call left out.
@@ -619,6 +642,8 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
     return {
       ...base,
       inserts: true,
+      // SAFETY: the reader was checked against this command's reply, input and row when declared.
+      confirm: spec.confirm as Option.Option<Confirm>,
       resolve: (input, known) => {
         const call = created(input, known);
 
@@ -676,6 +701,7 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
     return {
       ...base,
       paced: Option.some(inputOf),
+      confirm: spec.values.confirm,
       apply: (subsets, call) =>
         each(subsets, call.key, (subset) =>
           subset.collection.update(call.key, (draft) => {
@@ -837,6 +863,7 @@ export const command = <C extends Domain.Command.Any>(source: C): Command<C> =>
       resolve: (input) => ({ key: "", input }),
       apply: () => 0,
       paced: Option.none(),
+      confirm: Option.none(),
     },
     source.tag,
   );

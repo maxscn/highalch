@@ -132,6 +132,8 @@ export type Edit = {
   readonly apply: (subsets: ReadonlyArray<Subset>, call: CallOf) => number;
   /** For `updates`: the input a paced call sends for a merged row. */
   readonly paced: Option.Option<(row: Entity) => Input>;
+  /** The row a call's reply confirms: the call then settles at the reply (`confirm`). */
+  readonly confirm: Option.Option<(reply: unknown, input: Input) => Entity | null>;
 };
 
 /** A resolved call, as the runtime handles it: what is sent, and the row key it addresses. */
@@ -185,6 +187,19 @@ export const persist = <A>(
         const receipt = { ...written, reply: written.reply as A };
 
         if (!entity) return Option.some(settled.Committed(receipt));
+
+        const replied = Option.flatMap(edit.confirm, (confirm) =>
+          Option.fromNullishOr(confirm(receipt.reply, call.input)),
+        );
+
+        // The reply shows the row: it is shown now, unless the feed already delivered the command.
+        if (Option.isSome(replied)) {
+          if (!(waiter && waiter.delivered()))
+            for (const subset of connection.ready(entity.entityName))
+              subset.confirm(replied.value, commandId);
+
+          return Option.some(settled.Committed(receipt));
+        }
 
         // No feed can confirm it (not followed, or failed): only a reload shows the change.
         if (!waiter) {

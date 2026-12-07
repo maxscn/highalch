@@ -2466,7 +2466,7 @@ describe("f(client, close)", () => {
             sent.resolve();
             yield* Effect.promise(() => gate.promise);
             replied.resolve();
-            return { reply: undefined, stream: "late", version: 1, commits: [] };
+            return { reply: { note: null }, stream: "late", version: 1, commits: [] };
           }).pipe(Effect.uninterruptible),
       }),
     });
@@ -2927,5 +2927,121 @@ describe("f(client, close)", () => {
     server.wire.mute(false);
 
     expect(order).toEqual(["settled", "closed"]);
+  });
+});
+
+describe("f(ready subsets, confirmed command)", () => {
+  it("f(feed silent, confirmed rename) → Committed at the reply; the replied row shows", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
+    const { list, one } = subsets(db);
+
+    await ready(list, one);
+
+    const inOne = history(one, "n1", (note) => note.title);
+
+    server.wire.mute(true);
+
+    const outcome = await notes.renamed
+      .with({ client: db })
+      .result({ NoteId: "n1", title: "Ada 2" });
+
+    expect(outcome).toMatchObject({ _tag: "Committed", reply: { note: { title: "Ada 2" } } });
+    expect(one.get("n1")?.title).toBe("Ada 2");
+    expect(list.get("n1")?.title).toBe("Ada 2");
+
+    await tick(50);
+
+    server.wire.mute(false);
+
+    expect(inOne.every((title) => title === "Ada 2")).toBe(true);
+  });
+
+  it("f(feed silent, confirmed create) → Committed at the reply; the replied row stays", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
+    const { list } = subsets(db);
+
+    await ready(list);
+    server.wire.mute(true);
+
+    const transaction = notes.created.with({ client: db })({
+      account: "acc-1",
+      BookId: "b2",
+      title: "Bob",
+    });
+    const key = LowAlch.created(transaction);
+
+    await transaction.when("settled");
+
+    expect(transaction.state).toBe("completed");
+    expect(list.get(key)).toMatchObject({ NoteId: key, title: "Bob", pinned: false });
+
+    await tick(50);
+
+    expect(list.get(key)?.title).toBe("Bob");
+    server.wire.mute(false);
+  });
+
+  it("f(held row, another command's entry) → dropped; the settle timeout ends a hold the feed never confirms", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 300 });
+    const { one } = subsets(db);
+
+    await ready(one);
+    server.wire.mute(true);
+
+    await notes.renamed.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
+
+    const [subset] = connectionOf(db).ready(NoteRows.entityName);
+    const stale = { ...ada, title: "Stale", pinned: false };
+
+    subset?.receive([{ seq: 1_000, commandId: "older", change: LowAlch.upserted(stale) }]);
+
+    expect(one.get("n1")?.title).toBe("Ada 2");
+
+    // A reload's answer shows the held row too.
+    subset?.schedule();
+    await tick(50);
+
+    expect(one.get("n1")?.title).toBe("Ada 2");
+
+    // The muted feed never delivers the rename: the hold ends at the timeout.
+    server.wire.mute(false);
+    await tick(300);
+    await notes.rename.with({ client: db }).result({ NoteId: "n1", title: "Ada 3" });
+
+    expect(one.get("n1")?.title).toBe("Ada 3");
+  });
+
+  it("f(feed live, confirmed rename) → the confirming entry ends the hold; later entries apply", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
+    const other = account(server, "acc-1", cleanup);
+    const { one } = subsets(db);
+
+    await ready(one);
+
+    const inOne = history(one, "n1", (note) => note.title);
+
+    await notes.renamed.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
+    await tick(50);
+    await notes.rename.with({ client: other }).result({ NoteId: "n1", title: "Ada 3" });
+    await until(() => one.get("n1")?.title === "Ada 3", "later rename");
+
+    expect(inOne.filter((title) => title !== "Ada 2" && title !== "Ada 3")).toEqual([]);
+    expect(inOne.lastIndexOf("Ada 2")).toBeLessThan(inOne.indexOf("Ada 3"));
   });
 });
