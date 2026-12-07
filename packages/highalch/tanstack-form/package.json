@@ -1,6 +1,6 @@
 {
   "name": "@highalch/tanstack-form",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "Form steps for HighAlch stories on TanStack Form: type into and submit the app's own forms, found by a Vite plugin.",
   "keywords": [
     "alchemy",
