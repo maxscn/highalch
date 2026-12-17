@@ -54,7 +54,7 @@ const brief = (shown: Shown) => `${json(shown.row)}${shown.pending ? " (pending)
  * command's optimistic row showed, the source never shows a row older than the command's own
  * change after it (no "new → old → new" when the command settles). A client that settles at the
  * commit may show the command's optimistic row as saved until the feed's row for it arrives, but
- * never again after.
+ * never again after. Each command is judged until the next command on the row starts.
  */
 export const noFlickerBack: Rule = {
   name: "a row never flickers back",
@@ -126,7 +126,17 @@ export const noFlickerBack: Rule = {
         let optimistic: string | undefined;
         let confirmed = false;
 
+        // The next command on the row judges what shows after it starts.
+        const next = Math.min(
+          ...db.runs
+            .filter((other) => other.scope === run.scope && other.key === run.key)
+            .map((other) => other.tick)
+            .filter((tick) => tick > run.tick),
+        );
+
         for (const each of observed.history.slice(anchor)) {
+          if (each.tick > next) break;
+
           if (each.key !== run.key || Option.isNone(each.shown)) continue;
 
           if (each.shown.value.pending) {

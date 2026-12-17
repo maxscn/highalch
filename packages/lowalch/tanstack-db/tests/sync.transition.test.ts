@@ -37,6 +37,7 @@ import {
 import {
   host,
   BookRows,
+  DraftNote,
   NotebookChanges,
   NotebookWriter,
   NoteLocked,
@@ -3147,6 +3148,14 @@ describe("f(client, close)", () => {
 });
 
 describe("f(ready subsets, command replying with its events)", () => {
+  it("f(the client's copy of LowAlch is not the domain's, Events reply) → read as the command's events", async () => {
+    // A domain package and the app can resolve different copies (package-manager peer variants).
+    vi.resetModules();
+    const other = await import("../src/rows");
+
+    expect(Option.isSome(other.eventsOf(DraftNote, { Events: [] }))).toBe(true);
+  });
+
   it("f(feed silent, retitle) → Committed at the reply; every entity on the feed shows it", async () => {
     const server = await open();
 
