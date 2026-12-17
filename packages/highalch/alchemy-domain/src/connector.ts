@@ -187,6 +187,8 @@ export const lowalch =
         gcTime: settings.gcTime,
         reloadDelay: settings.reloadDelay ?? 10,
         settleTimeout: settings.settleTimeout ?? 2_000,
+        settle: settings.settle,
+        context: settings.context,
         retry: settings.retry ?? retryTransport,
         clock: world.clock.effect(waitKind),
         ...(queue !== undefined && { offline: queue }),
