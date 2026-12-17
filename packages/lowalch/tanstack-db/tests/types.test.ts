@@ -26,6 +26,7 @@ import {
 } from "../../../../fixtures/notebook";
 import { notes } from "../../../../fixtures/notes";
 import { EntryRows, NotYours } from "../../../../fixtures/ledger";
+import type { ConsistencyTimeout } from "@alchemy.run/domain";
 
 /**
  * The application registers its floor once: a live query whose projection drops the row marker
@@ -96,8 +97,11 @@ export function Recovered() {
     q.from({ note: notes.list({ account: "a" }) }).select(({ note }) => ({ id: note.NoteId })),
   );
 
-  expectTypeOf<LowAlch.Floor>().toEqualTypeOf<Read | NotYours>();
-  expectTypeOf<LowAlch.ErrorsOf<typeof fields.data>>().toEqualTypeOf<Read | NotYours>();
+  // The Api's floor includes `ConsistencyTimeout`: `WaitingNotes` waits for `NoteIndex`.
+  type Floor = Read | NotYours | ConsistencyTimeout;
+
+  expectTypeOf<LowAlch.Floor>().toEqualTypeOf<Floor>();
+  expectTypeOf<LowAlch.ErrorsOf<typeof fields.data>>().toEqualTypeOf<Floor>();
 
   // @ts-expect-error dropping the marker means the extra floor rejection, NotYours, is required
   LowAlch.match(fields).on({

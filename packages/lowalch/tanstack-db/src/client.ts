@@ -122,10 +122,15 @@ export type Entry = {
 
 export type Frame = Domain.Read.CaughtUp | Entry;
 
+/** One commit of a command: what a read passes in `atLeast` to see that write. */
+export type Commit = { readonly stream: string; readonly version: number; readonly sig?: string };
+
 export type Receipt = {
   readonly reply: Answer | undefined;
   readonly stream: string;
   readonly version: number;
+  /** Every commit the command made, when the server lists them. */
+  readonly commits?: ReadonlyArray<Commit>;
 };
 
 /** A served view or stream, as a read follows it: its value now and after every change. */
@@ -154,8 +159,15 @@ export const cursorOf = (latest: Entry | null) =>
 
 type QueryEndpoint = (
   input: Input,
-  options: { readonly after?: string; readonly take?: number },
+  options: {
+    readonly after?: string;
+    readonly take?: number;
+    readonly atLeast?: ReadonlyArray<Commit>;
+  },
 ) => Endpoint<Answer | null>;
+
+/** At most this many streams' commits are passed for read-your-writes, as Alchemy's adapter does. */
+const writtenLimit = 32;
 
 type CommandEndpoint = (
   input: Input,
@@ -265,6 +277,12 @@ export class Connection {
    * of one are this client's own change, which its subsets keep over answers until one holds it.
    */
   readonly sent = new Set<string>();
+  /**
+   * The commits of this client's commands in the last six settle timeouts, newest last, one per
+   * stream: a query that waits for read models (`waitsFor`) passes them as `atLeast`, so it answers
+   * only once those read models hold this client's writes.
+   */
+  private written: ReadonlyArray<Commit> = [];
 
   constructor(
     settings: Settings,
@@ -292,6 +310,41 @@ export class Connection {
     });
 
   openScope = () => Scope.forkUnsafe(this.scopeOfRun);
+
+  /** Records a command's commits, which the client's queries then wait for (read-your-writes). */
+  wrote = (commits: ReadonlyArray<Commit>) => {
+    for (const commit of commits) {
+      const prior = this.written.find((each) => each.stream === commit.stream);
+
+      if (prior && prior.version >= commit.version) continue;
+
+      this.written = [
+        ...this.written.filter((each) => each.stream !== commit.stream),
+        commit,
+      ].slice(-writtenLimit);
+      this.fork(
+        Effect.sleep(this.settleTimeout * 6).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              this.written = this.written.filter((each) => each !== commit);
+            }),
+          ),
+          Effect.provideService(waitKind, "settle"),
+        ),
+      );
+    }
+  };
+
+  /** Asks a query; one that waits for read models passes this client's recent commits. */
+  ask = (
+    query: Domain.Query.Any,
+    input: Input,
+    page: { readonly after?: string; readonly take?: number },
+  ) => {
+    const waits = (query.definition.waitsFor ?? []).length > 0 && this.written.length > 0;
+
+    return this.query(query.queryName, input, { ...page, ...(waits && { atLeast: this.written }) });
+  };
 
   /** Records a command as this client's own while the feed and the read models catch up. */
   sending = (commandId: string) => {

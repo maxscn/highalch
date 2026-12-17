@@ -722,6 +722,15 @@ answer leaves the row out, that answer wins once the corrections end, since the 
 out of the subset. The change is kept for at most six settle timeouts, after which the subset asks
 again. Other clients' changes follow the correction rules above.
 
+A query that declares `waitsFor` reads this client's writes, as Alchemy's Effect UI adapter does.
+The client keeps the commits of its commands from the last six settle timeouts, the newest per
+stream and at most 32 streams, and passes them as `atLeast` whenever it asks such a query. The
+server then answers only after those read models have applied the writes, so a lagging read model
+cannot return this client's rows stale. If they do not catch up in time (`ConsistencyTimeout`), the
+subset reports no error: its rows and holds stay, and it asks again after a settle timeout or at its
+next request. The server checks every passed commit against every `waitsFor` read, so each ask after
+a write waits as long as the slowest projection, and its cost grows with the client's recent writes.
+
 `reloadDelay` coalesces feed changes and explicit reloads into one request. Each subset can have
 one query in flight and one waiting. A debounced feed change or explicit reload can preempt a
 retry backoff. A ready subset writes each accepted answer in one snapshot transaction and
