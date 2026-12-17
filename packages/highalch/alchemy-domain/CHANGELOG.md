@@ -1,5 +1,15 @@
 # @highalch/alchemy-domain
 
+## 0.0.13
+
+### Patch Changes
+
+- f317749: Story clients take every LowAlch client setting: `settle` (`Alchemy.memory(options, { settle: "commit" })`, `Alchemy.connect({ settle: "commit" })`) and `context` now reach `LowAlch.make`, so a story's clients settle calls as the app's do.
+- @highalch/story@0.0.13
+  - @highalch/tanstack-db@0.0.13
+  - @highalch/tanstack-offline@0.0.13
+  - @lowalch/tanstack-db@0.0.13
+
 ## 0.0.12
 
 ### Patch Changes

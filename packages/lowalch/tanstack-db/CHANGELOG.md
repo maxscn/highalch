@@ -2,6 +2,10 @@
 
 Versions up to 0.0.5 were named `@highalch/db`.
 
+## 0.0.13
+
+No changes in this release.
+
 ## 0.0.12
 
 ### Patch Changes
