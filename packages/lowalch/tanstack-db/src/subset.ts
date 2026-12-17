@@ -590,6 +590,7 @@ export class Subset {
   private load(name: string, reason: Reason | undefined) {
     return Effect.gen({ self: this }, function* () {
       let step = yield* Schedule.toStep(this.connection.retry);
+      const first = !this.ready;
 
       while (true) {
         const changes: Array<Delivered> = [];
@@ -607,7 +608,12 @@ export class Subset {
           ),
         );
 
-        if (result._tag === "Success") return;
+        if (result._tag === "Success") {
+          // The first answer did not wait for this client's writes: ask again, waiting for them.
+          if (first && this.connection.waits(this.spec.query)) this.schedule();
+
+          return;
+        }
 
         // A committed call's rows show in place of an answer the read model cannot give yet.
         if (this.adopt()) return;
@@ -673,7 +679,9 @@ export class Subset {
       }
 
       const deliveries = this.deliveries;
-      const result = yield* this.connection.ask(query, input, page);
+      // A subset's first answer does not wait for this client's writes: it shows at once, over
+      // which held and kept rows show, and a waiting ask follows (see `load`).
+      const result = yield* this.connection.ask(query, input, page, this.ready);
 
       if (this.feed) yield* this.feed.ready;
 

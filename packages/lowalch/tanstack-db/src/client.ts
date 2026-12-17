@@ -340,11 +340,16 @@ export class Connection {
     query: Domain.Query.Any,
     input: Input,
     page: { readonly after?: string; readonly take?: number },
-  ) => {
-    const waits = (query.definition.waitsFor ?? []).length > 0 && this.written.length > 0;
+    wait = true,
+  ) =>
+    this.query(query.queryName, input, {
+      ...page,
+      ...(wait && this.waits(query) && { atLeast: this.written }),
+    });
 
-    return this.query(query.queryName, input, { ...page, ...(waits && { atLeast: this.written }) });
-  };
+  /** Whether asking `query` now would wait for this client's recent writes. */
+  waits = (query: Domain.Query.Any) =>
+    (query.definition.waitsFor ?? []).length > 0 && this.written.length > 0;
 
   /** Records a command as this client's own while the feed and the read models catch up. */
   sending = (commandId: string) => {
