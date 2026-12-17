@@ -3774,6 +3774,46 @@ describe("f(own write, query waiting for its read model)", () => {
     expect(seen).not.toContain("Cyd");
   });
 
+  it.each(["this client", "another client"] as const)(
+    "f(create, %s deletes it, reload with recent writes kept) → the row is gone once a waiting answer arrives",
+    async (who) => {
+      const server = await open();
+
+      await seed(server, ada, bob);
+
+      const options = {
+        settle: "commit",
+        settleTimeout: 2_000,
+        reloadDelay: 10,
+        recent: session(),
+      } as const;
+      const before = account(server, "acc-1", cleanup, options);
+
+      await notes.create.with({ client: before }).result(cyd);
+
+      if (who === "this client") {
+        await notes.remove.with({ client: before }).result({ NoteId: cyd.NoteId });
+      }
+
+      await Effect.runPromise(LowAlch.close(before));
+
+      if (who === "another client") {
+        const other = account(server, "acc-1", cleanup, { settle: "commit" });
+
+        await notes.remove.with({ client: other }).result({ NoteId: cyd.NoteId });
+      }
+
+      const page = waiting(account(server, "acc-1", cleanup, options));
+
+      await until(() => page.isReady(), "ready");
+      // Well inside the settle timeout: the waiting answer, not a cap, ends the restored row.
+      await until(() => !page.has(cyd.NoteId), "the deleted row gone");
+      await tick(60);
+
+      expect(titles(page)).toEqual(["n1:Ada", "n2:Bob"]);
+    },
+  );
+
   it("f(page waiting for NoteIndex, rename, the read model times out) → the row stays, no error; the next answer holds it", async () => {
     const server = await open();
 

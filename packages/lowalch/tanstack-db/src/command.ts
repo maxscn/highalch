@@ -322,7 +322,6 @@ const keepCommitted = (
   const until = Deferred.await(released);
 
   connection.committed.set(commandId, { entity: entity.entityName, kept, released: until });
-  connection.recent.kept(entity, commandId, kept, connection.recently);
 
   for (const subset of connection.ready(entity.entityName)) subset.keep(kept, commandId, until);
 
@@ -406,6 +405,13 @@ export const persist = <A>(
 
         if (!entity) return Option.some(settled.Committed(receipt));
 
+        const started = connection.unsettled.get(commandId);
+
+        // Whatever path settles it, a reload keeps the rows a commit left: a create's row, a later
+        // edit of it, or its removal (`recent`).
+        if (started && connection.settleAt === "commit")
+          connection.recent.kept(entity, commandId, started.kept(), connection.recently);
+
         const replied = Rows.eventsOf(command, receipt.reply);
 
         // The reply carries the command's events, from which the entity's own rows follow: they
@@ -423,8 +429,6 @@ export const persist = <A>(
 
           return Option.some(settled.Committed(receipt));
         }
-
-        const started = connection.unsettled.get(commandId);
 
         // Settled at its commit: its rows stay shown while the feed catches up. A create under a
         // provisional key waits for the feed, which delivers the row under the server's key.

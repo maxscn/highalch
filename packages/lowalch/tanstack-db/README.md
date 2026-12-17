@@ -739,9 +739,11 @@ read model without the rows it just created, and nothing asks again. With `recen
 (`LowAlch.make({ ..., recent: sessionStorage })`) the client keeps them for the same six settle
 timeouts, per scope and tab. After a reload its queries still wait for those commits, the feed's
 entries of its commands stay its own, and the rows its creates left (with its later edits of them)
-show in the subsets their rule places them in, as a committed create does, until an answer holds
-them. A restored row never covers a row an answer already holds, so another client's later edit
-wins. Rows are stored as their row schema encodes them; a row the schema no longer reads is dropped.
+show, as a committed create does, in subsets whose query waits (`waitsFor`). A restored row never
+covers a row an answer already holds, so another client's later edit wins, and the first answer
+that waited for this client's writes ends it either way: a row that answer leaves out was deleted
+or moved out, by this client or another. Subsets whose query does not wait cannot tell that from a
+lagging read model, so they show no restored rows. Rows are stored as their row schema encodes them; a row the schema no longer reads is dropped.
 
 `reloadDelay` coalesces feed changes and explicit reloads into one request. Each subset can have
 one query in flight and one waiting. A debounced feed change or explicit reload can preempt a
