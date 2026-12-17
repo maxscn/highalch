@@ -1,5 +1,11 @@
 # @highalch/studio
 
+## 0.0.11
+
+### Patch Changes
+
+- @highalch/stream@0.0.11
+
 ## 0.0.10
 
 ### Patch Changes
