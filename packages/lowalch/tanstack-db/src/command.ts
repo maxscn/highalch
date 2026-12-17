@@ -15,6 +15,7 @@ import {
   Deferred,
   Effect,
   Exit,
+  Fiber,
   Option,
   Predicate,
   type Schema,
@@ -102,6 +103,50 @@ const settled = Data.taggedEnum<SettledDefinition>();
 
 /** The constructors of a settled command (the story kit's view helpers use them). */
 export const Settled = settled;
+
+/**
+ * What the server answered when it committed a command, before the feed confirmed it: its reply
+ * and its `stream` and `version` (Domain's receipt, a read's `atLeast`).
+ */
+export type Receipt<A> = {
+  readonly _tag: "Receipt";
+  readonly reply: A;
+  readonly stream: string;
+  readonly version: number;
+};
+
+/** The receipt of each call started on a client, by its transaction. */
+const receipts = new WeakMap<Transaction, Effect.Effect<Receipt<unknown>, TaggedFailure>>();
+
+/**
+ * A call's receipt, by the transaction its command returned: resolved as soon as the server
+ * committed it, and rejected with the original rejection as `when("settled")` is. The call keeps
+ * settling, its optimistic edit showing until then.
+ */
+export const receipt = <A = unknown>(transaction: Transaction): Promise<Receipt<A>> => {
+  const answer = receipts.get(transaction);
+
+  if (!answer) return Promise.reject(new Error("LowAlch: this transaction is not a command call"));
+
+  return Effect.runPromiseExit(answer).then((exit) => {
+    if (Exit.isSuccess(exit))
+      // SAFETY: the caller names the reply of the command that returned the transaction.
+      return exit.value as Receipt<A>;
+
+    throw Cause.squash(exit.cause);
+  });
+};
+
+const receiptOf = <A>(written: {
+  readonly reply: A;
+  readonly stream: string;
+  readonly version: number;
+}): Receipt<A> => ({
+  _tag: "Receipt",
+  reply: written.reply,
+  stream: written.stream,
+  version: written.version,
+});
 
 /** The reactions of one call: one handler per rejection tag or `anyOf` key, else `orElse`. */
 export type Callbacks<A, E extends TaggedFailure, K extends string, H> = {
@@ -232,6 +277,7 @@ export const persist = <A>(
   edit: Edit,
   call: CallOf,
   commandId: string,
+  onReply: (receipt: Receipt<A>) => void = none,
 ) =>
   read(
     command.tag,
@@ -252,6 +298,8 @@ export const persist = <A>(
         const written = answer.value;
         // SAFETY: the command's reply schema decoded the reply.
         const receipt = { ...written, reply: written.reply as A };
+
+        onReply(receiptOf(receipt));
 
         if (!entity) return Option.some(settled.Committed(receipt));
 
@@ -361,9 +409,11 @@ const send = <A>(
   edit: Edit,
   call: CallOf,
   commandId: string,
+  onReply?: (receipt: Receipt<A>) => void,
 ): Effect.Effect<Settled<A>, TaggedFailure | Defect> =>
   Option.match(connection.queue, {
-    onNone: () => persist<A>(connection, command, edit, call, commandId),
+    // A queued call's reply is not seen: its receipt comes when it settles.
+    onNone: () => persist<A>(connection, command, edit, call, commandId, onReply),
     onSome: (queue) =>
       Effect.tryPromise({
         try: () => queue.send({ ...call, commandId, name: names.get(edit) ?? command.tag }),
@@ -470,6 +520,42 @@ const predict = (
 };
 
 /**
+ * Shows an unsettled call's edit on a subset that turned ready after the call was sent (a page
+ * opened on a row just created), until the call settles and the subset's next answer is written,
+ * or the settle timeout passes: the read model the answer comes from may lag the feed.
+ */
+const show = (
+  connection: Connection,
+  db: DbClient,
+  edit: Edit,
+  call: CallOf,
+  sent: Transaction,
+  subset: Subset,
+) => {
+  const answered = Effect.promise(() => subset.refresh()).pipe(
+    Effect.timeoutOption(connection.settleTimeout),
+    Effect.provideService(waitKind, "settle"),
+  );
+
+  const shown = db.createTransaction({
+    autoCommit: false,
+    mutationFn: () =>
+      sent.when("settled").then(() => Effect.runPromise(Fiber.join(connection.fork(answered)))),
+  });
+
+  try {
+    shown.mutate(() => edit.apply([subset], call));
+  } catch {
+    // An edit this subset cannot take: the call settles all the same.
+    shown.rollback();
+
+    return;
+  }
+
+  void shown.commit().catch(none);
+};
+
+/**
  * Starts one call on a client: one TanStack DB transaction whose id is the `commandId`, holding
  * the optimistic edit; it commits when the call settles and rolls back with the original error
  * when it is rejected. A call that edits no loaded row runs the command beside an empty
@@ -491,6 +577,7 @@ const start = <A, E extends TaggedFailure>(
 
   const persisted = Deferred.makeUnsafe<Settled<A>, TaggedFailure | Defect>();
   const outcome = Deferred.makeUnsafe<Settled<A>, E>();
+  const receipt = Deferred.makeUnsafe<Receipt<A>, E>();
 
   const transaction = db.createTransaction({
     id: options.id,
@@ -518,7 +605,10 @@ const start = <A, E extends TaggedFailure>(
   }
 
   const finish = (exit: Exit.Exit<Settled<A>, E>) => {
+    connection.unsettled.delete(transaction.id);
     Deferred.doneUnsafe(outcome, exit);
+    // A call whose reply was not seen (a queued call, a closed client) answers when it settles.
+    Deferred.doneUnsafe(receipt, Exit.map(exit, receiptOf));
 
     // A reaction that throws is the consumer's bug: log it, and leave the settlement as it is.
     try {
@@ -545,7 +635,13 @@ const start = <A, E extends TaggedFailure>(
     },
   );
 
-  const result = { transaction, outcome: Deferred.await(outcome) };
+  const result = {
+    transaction,
+    outcome: Deferred.await(outcome),
+    receipt: Deferred.await(receipt),
+  };
+
+  receipts.set(transaction, result.receipt);
 
   if (!call || connection.closingOrClosed) {
     transaction.rollback({ error: closedClientError() });
@@ -561,9 +657,20 @@ const start = <A, E extends TaggedFailure>(
 
   const hasEdits = transaction.mutations.length > 0;
 
+  Option.map(edit.entity, (entity) =>
+    connection.unsettled.set(transaction.id, {
+      entity: entity.entityName,
+      show: (subset) => show(connection, db, edit, call, transaction, subset),
+    }),
+  );
+
   connection.forkCommand(
     Effect.gen(function* () {
-      const exit = yield* Effect.exit(send<A>(connection, command, edit, call, transaction.id));
+      const exit = yield* Effect.exit(
+        send<A>(connection, command, edit, call, transaction.id, (written) =>
+          Deferred.doneUnsafe(receipt, Exit.succeed(written)),
+        ),
+      );
 
       if (Exit.isSuccess(exit)) value = Option.some(exit.value);
 
@@ -630,6 +737,14 @@ export type Command<
    * it returns.
    */
   readonly result: (input: I) => Promise<Settled<ReplyOf<C>> | ErrorOf<C>>;
+  /**
+   * The call's receipt as a promise, resolved as soon as the server committed it (its reply),
+   * before the feed confirms it: to move on at once, such as opening a created row. The call keeps
+   * settling as `result` does, and its optimistic edit shows until then, also on subsets that load
+   * meanwhile. It never rejects for a typed error, which it resolves with; a defect rejects. A
+   * queued call (offline) resolves when it settles.
+   */
+  readonly receipt: (input: I) => Promise<Receipt<ReplyOf<C>> | ErrorOf<C>>;
   /**
    * `onMutate` and `mutationFn` for TanStack DB's `createOptimisticAction`. The transaction's
    * `metadata` holds the addressed row's key, as for a direct call.
@@ -753,6 +868,17 @@ export const make = <C extends Domain.Command.Any>(
       settled.catch(none);
 
       return settled;
+    },
+    receipt: (input: InputOf<C>) => {
+      const answered = new Promise<Receipt<A> | E>((resolve, reject) => {
+        const { receipt } = start<A, E>(clientOf(), command, edit, input, bound);
+
+        Effect.runPromise(Effect.catch(receipt, Effect.succeed)).then(resolve, reject);
+      });
+
+      answered.catch(none);
+
+      return answered;
     },
     options,
     paced: Option.getOrUndefined(

@@ -230,6 +230,14 @@ export class Connection {
   >();
   /** The subsets of each entity whose sync runs, by entity name. */
   readonly subsets = new Map<string, Set<Subset>>();
+  /**
+   * Calls sent and not yet settled, by `commandId`: each shows its optimistic edit on a subset of
+   * its entity that turns ready before it settles.
+   */
+  readonly unsettled = new Map<
+    string,
+    { readonly entity: string; readonly show: (subset: Subset) => void }
+  >();
 
   constructor(
     settings: Settings,
@@ -381,6 +389,14 @@ export class Connection {
 
       if (known.size === 0 && this.subsets.get(entity) === known) this.subsets.delete(entity);
     };
+  };
+
+  /** A subset turned ready: it shows the calls still unsettled, then those a queue restored. */
+  arrived = (subset: Subset) => {
+    for (const call of this.unsettled.values())
+      if (call.entity === subset.entity.entityName) call.show(subset);
+
+    Option.map(this.queue, (queue) => queue.arrived(subset));
   };
 
   /** The ready subsets of an entity. */

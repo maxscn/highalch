@@ -99,6 +99,8 @@ export class Subset {
   private stopping: Promise<void> | undefined;
   /** One per followed read: done once it showed its value, or failed, so the first ask is not older. */
   private readonly based: Array<Deferred.Deferred<void>> = [];
+  /** Waiting for the next answer to be written (`refresh`). */
+  private readonly answers: Array<() => void> = [];
 
   constructor(
     private readonly connection: Connection,
@@ -224,6 +226,8 @@ export class Subset {
     this.release();
     const feedClosed = this.feed?.release(this);
 
+    for (const answered of this.answers.splice(0)) answered();
+
     return this.stopping;
   };
 
@@ -328,6 +332,15 @@ export class Subset {
     void this.stop();
     this.params.fail(error);
   };
+
+  /** Asks the query again; resolves once its answer is written, or once the subset stopped. */
+  refresh = () =>
+    new Promise<void>((resolve) => {
+      if (this.stopping) return resolve();
+
+      this.answers.push(resolve);
+      this.schedule();
+    });
 
   schedule = () => {
     if (this.stopping) return;
@@ -557,12 +570,14 @@ export class Subset {
     void commit();
     this.synced = rows;
 
+    for (const answered of this.answers.splice(0)) answered();
+
     if (!this.ready) {
       this.ready = true;
       markReady();
 
-      // Calls restored from a durable queue show on the rows that just loaded.
-      Option.map(this.connection.queue, (queue) => queue.arrived(this));
+      // Unsettled calls, and calls restored from a durable queue, show on the rows that just loaded.
+      this.connection.arrived(this);
 
       return;
     }

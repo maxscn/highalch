@@ -436,6 +436,16 @@ customers.addComment({ CustomerId: id, Comment });
   edit is applied before it returns. Both forms use a bound client or the mounted provider;
   `effect` also reads the `LowAlch.Client` service. A sent transaction settles even if its
   caller stops waiting.
+- `command.receipt(input)` is a promise of `Receipt | E`, resolved at the server's reply: the
+  command committed, and the feed has yet to confirm it. Await it to move on at once, such as
+  opening the row a create made (`LowAlch.created` names its key before the reply), while the call
+  keeps settling as `result` does. A `Receipt` carries the reply and the command's `stream` and
+  `version`. Until the call settles, its optimistic edit also shows on subsets of its entity that
+  load meanwhile (a page opened on the created row), and stays there until their next answer once
+  it settled, or the settle timeout: a read model that lags the feed answers without it until it
+  catches up. A queued (offline) call resolves its receipt when it settles.
+- `LowAlch.receipt(transaction)` is the same receipt for a direct call (one that passes `id`, say):
+  it resolves at the reply and rejects with the original rejection, as `when("settled")` does.
 - `command.options`: `{ onMutate, mutationFn }` for `createOptimisticAction`. A call that edits
   no loaded row runs the command beside the (empty) transaction, which TanStack completes at once.
   `onMutate` resolves the call (a create's key is chosen there) and `mutationFn` sends that same
