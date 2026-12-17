@@ -109,6 +109,11 @@ export class Subset {
        */
       awaiting: boolean;
       readonly delivered?: boolean;
+      /**
+       * Restored after a reload (`recent`): an answer that waited for this client's writes holds
+       * the row's fate, so it ends the hold even without the row (deleted, or moved out).
+       */
+      readonly restored?: boolean;
     }
   >();
   private deliveries = 0;
@@ -136,6 +141,11 @@ export class Subset {
 
   get entity(): Rows.Any {
     return this.spec.entity;
+  }
+
+  /** Whether this subset's query waits for read models (`waitsFor`), so it can read this client's writes. */
+  get waits() {
+    return (this.spec.query.definition.waitsFor ?? []).length > 0;
   }
 
   get collection(): Collection<Row, string> {
@@ -355,18 +365,27 @@ export class Subset {
   /**
    * Shows the rows a call left as it committed (`settle: "commit"`) and holds them, as `confirm`
    * does, until `released`: the feed confirmed the call or the settle timeout passed. A released
-   * hold the feed did not end asks the query again, whose answer then holds the change.
+   * hold the feed did not end asks the query again, whose answer then holds the change. Rows
+   * `restored` after a reload show only where the answer does not hold them yet.
    */
-  keep = (kept: Kept, commandId: string, released: Effect.Effect<void>) => {
+  keep = (kept: Kept, commandId: string, released: Effect.Effect<void>, restored = false) => {
     if (this.stopping || !this.ready) return;
 
-    const fresh = kept.changes.filter(
-      (change) => this.held.get(this.changed(change))?.entry.commandId !== commandId,
-    );
+    // Only an answer that waits for this client's writes can tell a lagging read model from a
+    // deleted row, so restored rows show only in subsets whose query waits.
+    if (restored && !this.waits) return;
+
+    const fresh = kept.changes.filter((change) => {
+      const key = this.changed(change);
+
+      if (restored && this.synced.has(key)) return false;
+
+      return this.held.get(key)?.entry.commandId !== commandId;
+    });
 
     if (fresh.length === 0) return;
 
-    const holds = this.hold(fresh, commandId, released, kept.created);
+    const holds = this.hold(fresh, commandId, released, kept.created, restored);
 
     this.patch(
       holds.map(({ hold }) => hold.entry),
@@ -382,7 +401,7 @@ export class Subset {
     if (this.ready || this.byQuery) return false;
 
     const adopted = [...this.connection.committed].flatMap(([commandId, call]) => {
-      if (call.entity !== this.entity.entityName) return [];
+      if (call.entity !== this.entity.entityName || (call.restored && !this.waits)) return [];
 
       const changes = call.kept.changes.filter(
         (change) =>
@@ -399,7 +418,7 @@ export class Subset {
     if (adopted.length === 0) return false;
 
     for (const { commandId, changes, call } of adopted)
-      this.hold(changes, commandId, call.released, call.kept.created);
+      this.hold(changes, commandId, call.released, call.kept.created, call.restored);
 
     this.write(new Map());
 
@@ -416,10 +435,11 @@ export class Subset {
     commandId: string,
     until: Effect.Effect<void>,
     created?: ReadonlySet<string>,
+    restored = false,
   ) {
     const holds = changes.map((change) => ({
       key: this.changed(change),
-      hold: { entry: { seq: 0, commandId, change }, dropped: false, awaiting: false },
+      hold: { entry: { seq: 0, commandId, change }, dropped: false, awaiting: false, restored },
     }));
 
     for (const { key, hold } of holds) this.held.set(key, hold);
@@ -679,13 +699,14 @@ export class Subset {
       }
 
       const deliveries = this.deliveries;
+      const waited = this.ready && this.connection.waits(query);
       // A subset's first answer does not wait for this client's writes: it shows at once, over
       // which held and kept rows show, and a waiting ask follows (see `load`).
       const result = yield* this.connection.ask(query, input, page, this.ready);
 
       if (this.feed) yield* this.feed.ready;
 
-      return { cursor, result, deliveries };
+      return { cursor, result, deliveries, waited };
     });
   }
 
@@ -694,10 +715,13 @@ export class Subset {
       cursor,
       result,
       deliveries,
+      waited,
     }: {
       readonly cursor: number;
       readonly result: Answer | null;
       readonly deliveries: number;
+      /** Whether the server answered only once its read models held this client's writes. */
+      readonly waited: boolean;
     },
     changes: ReadonlyArray<Delivered>,
   ) {
@@ -725,7 +749,7 @@ export class Subset {
         changes.filter(({ seq }) => seq > cursor),
         this,
       );
-      this.write(rows, answer);
+      this.write(rows, answer, false, waited);
       return;
     }
 
@@ -736,18 +760,24 @@ export class Subset {
     } else if (this.corrections === 3 || (!patched && !overtaken)) {
       this.triggers = [];
       this.corrections = 0;
-      this.write(rows, answer, true);
+      this.write(rows, answer, true, waited);
       return;
     }
 
-    this.write(patched ?? rows, answer);
+    this.write(patched ?? rows, answer, false, waited);
   }
 
   /**
    * Replaces the synced rows with a fresh answer, over which held rows show, in one sync
-   * transaction. `answer` is what the read model answered; `final`, that no correction follows.
+   * transaction. `answer` is what the read model answered; `final`, that no correction follows;
+   * `waited`, that the read model held this client's writes when it answered.
    */
-  private write(rows: Map<string, Row>, answer: ReadonlyMap<string, Row> = rows, final = false) {
+  private write(
+    rows: Map<string, Row>,
+    answer: ReadonlyMap<string, Row> = rows,
+    final = false,
+    waited = false,
+  ) {
     const { begin, write, commit, markReady, reportHealthy } = this.params;
 
     // A created row the answer holds is the server's now, as is an own change it holds as the feed did.
@@ -755,7 +785,7 @@ export class Subset {
       if (!hold.awaiting) continue;
 
       if (!hold.delivered) {
-        if (answer.has(key)) this.held.delete(key);
+        if (answer.has(key) || (hold.restored && waited)) this.held.delete(key);
 
         continue;
       }
