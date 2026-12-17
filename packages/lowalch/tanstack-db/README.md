@@ -724,7 +724,10 @@ again. Other clients' changes follow the correction rules above.
 
 A query that declares `waitsFor` reads this client's writes, as Alchemy's Effect UI adapter does.
 The client keeps the commits of its commands from the last six settle timeouts, the newest per
-stream and at most 32 streams, and passes them as `atLeast` whenever it asks such a query. The
+stream and at most 32 streams, and passes them as `atLeast` whenever a subset that already shows an
+answer asks such a query. A subset's first answer does not wait, so a list or record opened right
+after a write shows at once, with the client's kept and held rows over it. If the client has recent
+writes, a waiting ask follows. The
 server then answers only after those read models have applied the writes, so a lagging read model
 cannot return this client's rows stale. If they do not catch up in time (`ConsistencyTimeout`), the
 subset reports no error: its rows and holds stay, and it asks again after a settle timeout or at its

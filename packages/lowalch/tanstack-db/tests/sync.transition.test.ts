@@ -3647,6 +3647,39 @@ describe("f(own write, query waiting for its read model)", () => {
     expect(seen).not.toContain("-");
   });
 
+  it("f(create while NoteIndex lags, then a page waiting for it opens) → it shows at once with the created row; a waiting ask brings the caught-up answer", async () => {
+    const server = await open();
+
+    await seed(server, ada, bob);
+
+    const db = account(server, "acc-1", cleanup, {
+      settle: "commit",
+      settleTimeout: 2_000,
+      reloadDelay: 10,
+    });
+    const caughtUp = server.lag();
+
+    await notes.create.with({ client: db }).result(cyd);
+
+    // Opened right after the create, as a record opened from it: its first answer does not wait.
+    const page = waiting(db);
+
+    await until(() => page.isReady(), "ready while the read model lags");
+
+    expect(page.get(cyd.NoteId)?.title).toBe("Cyd");
+
+    const asked = server.store.asked.filter((name) => name === "WaitingNotes").length;
+
+    caughtUp();
+    await until(
+      () => server.store.asked.filter((name) => name === "WaitingNotes").length > asked,
+      "the waiting ask answers",
+    );
+    await tick(30);
+
+    expect(titles(page)).toEqual(["n1:Ada", "n2:Bob", "n3:Cyd"]);
+  });
+
   it("f(page waiting for NoteIndex, rename, the read model times out) → the row stays, no error; the next answer holds it", async () => {
     const server = await open();
 
