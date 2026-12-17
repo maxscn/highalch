@@ -428,6 +428,18 @@ customers.addComment({ CustomerId: id, Comment });
   with `live: false`, a feed that failed for good), the command settles `Unconfirmed` at the
   server's reply and the entity's loaded subsets reload, so an app never re-reads to be sure.
   With no subset of the entity loaded, nothing shown can be stale and it settles `Committed`.
+- With `settle: "commit"` (a client setting), a call settles `Committed` at the server's reply:
+  Domain committed it, so it is saved, though its read models may still be catching up. The rows
+  its optimistic edit left (a create's row also when no loaded subset took it) stay shown as
+  saved rows (`$hasPendingWrites: false`) in the loaded subsets of its entity, in subsets that
+  load later (a page opened on a created row), and in place of a rule-placed subset's first
+  answer when that fails before its read model holds the row. They stay until the feed confirms
+  the call (it delivers its change or passes the stream's cursor after it) or `settleTimeout`
+  passes; a subset still holding one then asks its query again. A created row stays over answers
+  that leave it out until one holds it, or six settle timeouts passed. Use it when an entity's
+  rows come from read models that lag the command (a projection into SQL): the UI moves on at the
+  commit and the read models catch up behind it. A rejected call rolls back as before. A client
+  that does not follow its feeds (`live: false`) settles as `"feed"` does.
 - `command.with({ client?, onCommitted?, onRejected? })` binds a client and default reactions.
 - `command.effect(input)`: an `Effect<Settled, E>` with the typed error channel (state machines,
   tests). `command.result(input)` is a promise of `Committed | Unconfirmed | E` for `match`, to
@@ -529,6 +541,7 @@ const db = LowAlch.make({
   scope: accountKey, // the scope (stream key) every feed reads
   retry: LowAlch.transient, // optional; transport failures 3×, nothing else
   settleTimeout: 10_000, // optional
+  settle: "feed", // optional; "commit" settles calls at the server's reply
 });
 
 <Provider client={db}>{children}</Provider>;

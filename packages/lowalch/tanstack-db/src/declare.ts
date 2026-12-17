@@ -631,6 +631,8 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
 
         return { ...call, input: { ...input, [field]: call.key } };
       },
+      // SAFETY: a call's input is this command's input.
+      created: (call) => spec.pending(call.input as never, call.key),
       apply: (subsets, call) => {
         // SAFETY: a call's input is this command's input.
         const row = spec.pending(call.input as never, call.key);

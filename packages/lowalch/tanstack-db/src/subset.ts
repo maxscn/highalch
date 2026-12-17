@@ -46,6 +46,15 @@ export type Spec = {
   readonly follows: ReadonlyArray<{ readonly name: string; readonly key: string }>;
 };
 
+/**
+ * The rows a call's optimistic edit left, as it committed: each row's change, and the keys it
+ * created (shown in a subset with no rule, as a pending insert is).
+ */
+export type Kept = {
+  readonly changes: ReadonlyArray<Rows.Change<Row>>;
+  readonly created: ReadonlySet<string>;
+};
+
 type Reason = "feed" | "reload" | "correction";
 
 type Request = {
@@ -87,7 +96,18 @@ export class Subset {
    * Changes a command's reply confirmed, by key, shown over older entries until the feed delivers
    * the command; `dropped` once an older entry was left out for it.
    */
-  private readonly held = new Map<string, { readonly entry: Delivered; dropped: boolean }>();
+  private readonly held = new Map<
+    string,
+    {
+      readonly entry: Delivered;
+      dropped: boolean;
+      /**
+       * A committed call's created row, released before an answer held it: kept over answers
+       * that leave it out (a read model still catching up) until one holds it.
+       */
+      awaiting: boolean;
+    }
+  >();
   private deliveries = 0;
   private buffer: Array<Delivered> | undefined;
   private discarded = 0;
@@ -242,7 +262,7 @@ export class Subset {
 
       if (!hold) return true;
 
-      if (hold.entry.commandId !== commandId) {
+      if (hold.entry.commandId !== commandId && !hold.awaiting) {
         hold.dropped = true;
 
         return false;
@@ -282,34 +302,127 @@ export class Subset {
   confirm = (changes: ReadonlyArray<Rows.Change<Row>>, commandId: string) => {
     if (this.stopping || !this.ready || changes.length === 0) return;
 
+    const holds = this.hold(changes, commandId, Effect.sleep(this.connection.settleTimeout));
+
+    this.patch(holds.map(({ hold }) => hold.entry));
+  };
+
+  /**
+   * Shows the rows a call left as it committed (`settle: "commit"`) and holds them, as `confirm`
+   * does, until `released`: the feed confirmed the call or the settle timeout passed. A released
+   * hold the feed did not end asks the query again, whose answer then holds the change.
+   */
+  keep = (kept: Kept, commandId: string, released: Effect.Effect<void>) => {
+    if (this.stopping || !this.ready) return;
+
+    const fresh = kept.changes.filter(
+      (change) => this.held.get(this.changed(change))?.entry.commandId !== commandId,
+    );
+
+    if (fresh.length === 0) return;
+
+    const holds = this.hold(fresh, commandId, released, kept.created);
+
+    this.patch(
+      holds.map(({ hold }) => hold.entry),
+      (key) => kept.created.has(key) || this.collection.has(key),
+    );
+  };
+
+  /**
+   * Whether this subset, before its first answer, can show a committed call's created rows in its
+   * place: its rule places them, and its query failed (its read model has not caught up yet).
+   */
+  private adopt() {
+    if (this.ready || this.byQuery) return false;
+
+    const adopted = [...this.connection.committed].flatMap(([commandId, call]) => {
+      if (call.entity !== this.entity.entityName) return [];
+
+      const changes = call.kept.changes.filter(
+        (change) =>
+          !Rows.isRemoved(change) &&
+          call.kept.created.has(this.keyOf(change.row)) &&
+          Option.getOrElse(this.member(change.row), () => false),
+      );
+
+      if (changes.length === 0) return [];
+
+      return [{ commandId, changes, call }];
+    });
+
+    if (adopted.length === 0) return false;
+
+    for (const { commandId, changes, call } of adopted)
+      this.hold(changes, commandId, call.released, call.kept.created);
+
+    this.write(new Map());
+
+    return true;
+  }
+
+  /**
+   * Holds changes for `commandId` until `until` completes; returns the holds it made. With
+   * `created` (a committed call's rows), a released hold asks the query again, and a created row
+   * stays held until an answer or an entry holds it, or six settle timeouts passed.
+   */
+  private hold(
+    changes: ReadonlyArray<Rows.Change<Row>>,
+    commandId: string,
+    until: Effect.Effect<void>,
+    created?: ReadonlySet<string>,
+  ) {
     const holds = changes.map((change) => ({
       key: this.changed(change),
-      hold: { entry: { seq: 0, commandId, change }, dropped: false },
+      hold: { entry: { seq: 0, commandId, change }, dropped: false, awaiting: false },
     }));
 
     for (const { key, hold } of holds) this.held.set(key, hold);
 
+    const current = () => holds.filter(({ key, hold }) => this.held.get(key) === hold);
+
+    const released = Effect.sync(() => {
+      const expired = current();
+
+      for (const { key, hold } of expired) {
+        if (created?.has(key)) hold.awaiting = true;
+        else this.held.delete(key);
+      }
+
+      if (expired.some(({ hold }) => hold.dropped) || (created && expired.length > 0))
+        this.schedule();
+    });
+
+    const abandoned = Effect.sleep(this.connection.settleTimeout * 5).pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          const left = current();
+
+          for (const { key } of left) this.held.delete(key);
+
+          if (left.length > 0) this.schedule();
+        }),
+      ),
+    );
+
     this.connection.fork(
-      Effect.sleep(this.connection.settleTimeout).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            const expired = holds.filter(({ key, hold }) => this.held.get(key) === hold);
-
-            for (const { key } of expired) this.held.delete(key);
-
-            if (expired.some(({ hold }) => hold.dropped)) this.schedule();
-          }),
-        ),
+      until.pipe(
+        Effect.andThen(released),
+        Effect.andThen(created ? abandoned : Effect.void),
         Effect.provideService(waitKind, "settle"),
       ),
       this.scope,
     );
-    this.patch(holds.map(({ hold }) => hold.entry));
-  };
+
+    return holds;
+  }
 
   /** Applies changes to the shown rows in one sync transaction. */
-  private patch(changes: ReadonlyArray<Delivered>) {
-    const writes = apply(this.synced, changes, this, (key) => this.collection.has(key));
+  private patch(
+    changes: ReadonlyArray<Delivered>,
+    visible: (key: string) => boolean = (key) => this.collection.has(key),
+  ) {
+    const writes = apply(this.synced, changes, this, visible);
 
     if (writes.length === 0) return;
 
@@ -451,6 +564,9 @@ export class Subset {
 
         if (result._tag === "Success") return;
 
+        // A committed call's rows show in place of an answer the read model cannot give yet.
+        if (this.adopt()) return;
+
         reason = undefined;
         const error = result.failure;
         const now = yield* Clock.currentTimeMillis;
@@ -555,6 +671,9 @@ export class Subset {
   /** Replaces the synced rows with a fresh answer, over which held rows show, in one sync transaction. */
   private write(rows: Map<string, Row>) {
     const { begin, write, commit, markReady, reportHealthy } = this.params;
+
+    // A created row the answer holds is the server's now.
+    for (const [key, hold] of this.held) if (hold.awaiting && rows.has(key)) this.held.delete(key);
 
     apply(
       rows,

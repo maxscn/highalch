@@ -1707,6 +1707,185 @@ describe("f(ready subsets, command)", () => {
   });
 });
 
+describe("f(settle: commit, command)", () => {
+  /** A client that settles calls at their commit, with a short settle timeout. */
+  const committing = (server: Host) =>
+    account(server, "acc-1", cleanup, { settle: "commit", settleTimeout: 300 });
+
+  const cyd = { NoteId: "n3", account: "acc-1", BookId: "b1", title: "Cyd" };
+
+  /** How one key shows after each batch of changes: `-` while absent. */
+  const shownAfterEach = (collection: ReturnType<typeof observe<Note>>, key: string) => {
+    const seen: Array<string> = [];
+
+    collection.subscribeChanges((changes) => {
+      if (!changes.some((change) => change.key === key)) return;
+
+      const note = collection.get(key);
+
+      seen.push(note ? `${note.title}:${note.$hasPendingWrites}` : "-");
+    });
+
+    return seen;
+  };
+
+  it("f(loaded list, feed silent and read model lagging past the settle timeout, create) → Committed at the reply; the row shows as saved and never leaves; the first answer holding it ends the hold", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = committing(server);
+    const list = observe<Note>(db, notes.list({ account: "acc-1" }), cleanup);
+
+    await ready(list);
+
+    const shown = shownAfterEach(list, "n3");
+
+    server.wire.mute(true);
+    const caughtUp = server.lag();
+
+    const outcome = await notes.create.with({ client: db }).result(cyd);
+
+    // The server committed it: the row is saved, though no read model holds it yet.
+    expect(Predicate.isTagged(outcome, "Committed")).toBe(true);
+    expect(list.get("n3")).toMatchObject({ title: "Cyd", $hasPendingWrites: false });
+
+    const asked = server.store.asked.filter((name) => name === "Notes").length;
+
+    // The feed never confirms it: at the settle timeout the list asks again, and the answer
+    // (its read model still behind) leaves the row out. The row stays.
+    await until(
+      () => server.store.asked.filter((name) => name === "Notes").length > asked,
+      "re-ask while lagging",
+    );
+    await tick(30);
+
+    expect(list.get("n3")).toMatchObject({ title: "Cyd", $hasPendingWrites: false });
+
+    caughtUp();
+    await server.indexed((stored) => stored.has("n3"));
+    LowAlch.reload(db, NoteRows);
+    await tick(50);
+    server.wire.mute(false);
+
+    // The answer holds the row: the server's row, and nothing held over it any more.
+    expect(list.get("n3")).toMatchObject({ title: "Cyd", $hasPendingWrites: false });
+    expect(shown).not.toContain("-");
+
+    await server.send((client) => client.RenameNote({ NoteId: "n3", title: "Cyd 2" }));
+    await until(() => list.get("n3")?.title === "Cyd 2", "another client's rename");
+  });
+
+  it("f(read model lagging, create, then a record opens on the new row) → the record shows the committed row, also when its first read fails", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = committing(server);
+
+    server.wire.mute(true);
+    const caughtUp = server.lag();
+
+    const outcome = await notes.create.with({ client: db }).result(cyd);
+
+    expect(Predicate.isTagged(outcome, "Committed")).toBe(true);
+
+    // The read model answers `null`: the record shows the committed row over it.
+    const record = observe<Note>(db, notes.get({ NoteId: "n3" }), cleanup);
+
+    await ready(record);
+
+    expect(record.get("n3")).toMatchObject({ title: "Cyd", $hasPendingWrites: false });
+
+    // The read model refuses the read: the record shows the committed row in its place.
+    server.store.refuse.add("NoteById");
+
+    const refused = await notes.create
+      .with({ client: db })
+      .result({ ...cyd, NoteId: "n4", title: "Dee" });
+
+    expect(Predicate.isTagged(refused, "Committed")).toBe(true);
+
+    const opened = observe<Note>(db, notes.get({ NoteId: "n4" }), cleanup);
+
+    await ready(opened);
+
+    expect(opened.get("n4")).toMatchObject({ title: "Dee", $hasPendingWrites: false });
+
+    server.store.refuse.delete("NoteById");
+    caughtUp();
+    server.wire.mute(false);
+    await server.indexed((stored) => stored.has("n4"));
+    await until(() => opened.get("n4")?.title === "Dee" && opened.isReady(), "re-asked");
+  });
+
+  it("f(loaded record, feed silent, rename) → saved at the reply, not pending, never back", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = committing(server);
+    const one = observe<Note>(db, notes.get({ NoteId: "n1" }), cleanup);
+
+    await ready(one);
+
+    const shown = history(one, "n1", (note) => note.title);
+
+    server.wire.mute(true);
+
+    const transaction = notes.rename.with({ client: db })({ NoteId: "n1", title: "Ada 2" });
+
+    await transaction.when("settled");
+
+    expect(one.get("n1")).toMatchObject({ title: "Ada 2", $hasPendingWrites: false });
+
+    server.wire.mute(false);
+    await tick(400);
+
+    expect(one.get("n1")?.title).toBe("Ada 2");
+    expect(shown.every((title) => title === "Ada 2")).toBe(true);
+  });
+
+  it("f(live feed, create) → the feed confirms the committed row: no extra query", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = committing(server);
+    const list = observe<Note>(db, notes.list({ account: "acc-1" }), cleanup);
+
+    await ready(list);
+
+    const asked = server.store.asked.length;
+
+    await notes.create.with({ client: db }).result(cyd);
+    await server.indexed((stored) => stored.has("n3"));
+    await tick(400);
+
+    expect(list.get("n3")).toMatchObject({ title: "Cyd", $hasPendingWrites: false });
+    expect(server.store.asked.length).toBe(asked);
+  });
+
+  it("f(rejected create) → rolled back as before: nothing kept", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = committing(server);
+    const list = observe<Note>(db, notes.list({ account: "acc-1" }), cleanup);
+
+    await ready(list);
+
+    const outcome = await notes.create
+      .with({ client: db })
+      .result({ ...cyd, NoteId: "n1", title: "Taken" });
+
+    expect(Predicate.isTagged(outcome, "NoteExists")).toBe(true);
+    expect(list.get("n1")?.title).toBe("Ada");
+    expect(connectionOf(db).committed.size).toBe(0);
+  });
+});
+
 describe("f(addressed instances, input-only command)", () => {
   it("f(two entities, one client) → each command addresses the instance its input names", async () => {
     const server = await open();

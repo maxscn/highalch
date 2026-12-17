@@ -34,7 +34,8 @@ import {
   type Connection,
 } from "./client";
 import * as Rows from "./rows";
-import type { Subset } from "./subset";
+import type { Subscription } from "./feed";
+import type { Kept, Subset } from "./subset";
 import type { Input, Row as Entity } from "./values";
 
 type Row = object;
@@ -175,6 +176,8 @@ export type Edit = {
   readonly resolve: (input: Input, known: Option.Option<string>) => CallOf;
   /** Applies the call to the ready subsets; returns how many edits it made. */
   readonly apply: (subsets: ReadonlyArray<Subset>, call: CallOf) => number;
+  /** For `inserts`: the row a call creates, as it shows before the server's arrives. */
+  readonly created?: (call: CallOf) => Row;
   /** For `updates`: the input a paced call sends for a merged row. */
   readonly paced: Option.Option<(row: Entity) => Input>;
 };
@@ -268,6 +271,95 @@ const showReplied = (
 };
 
 /**
+ * The rows a call's optimistic edit left, by key, and the keys it created: what its transaction
+ * holds, and a create's row also when no loaded subset took it.
+ */
+const keptOf = (transaction: Transaction, edit: Edit, call: CallOf): Kept => {
+  const changes = new Map<string, Rows.Change<Row>>();
+  const created = new Set<string>();
+
+  if (edit.created) {
+    changes.set(call.key, Rows.upserted(edit.created(call)));
+    created.add(call.key);
+  }
+
+  for (const mutation of transaction.mutations) {
+    const key = String(mutation.key);
+
+    if (mutation.type === "delete") {
+      changes.set(key, Rows.removed(key));
+      created.delete(key);
+
+      continue;
+    }
+
+    if (mutation.type === "insert") created.add(key);
+
+    changes.set(key, Rows.upserted(mutation.modified as Row));
+  }
+
+  return { changes: [...changes.values()], created };
+};
+
+/**
+ * Keeps a call that settles at its commit (`settle: "commit"`) shown: its rows stay in the ready
+ * subsets of its entity, and in those that turn ready later, until the feed confirms the call (it
+ * delivered its change or passed the stream's cursor after it) or the settle timeout passes.
+ */
+const keepCommitted = (
+  connection: Connection,
+  entity: Rows.Any,
+  waiter: ReturnType<Subscription["settle"]> | undefined,
+  receipt: { readonly stream: string; readonly version: number },
+  kept: Kept,
+  commandId: string,
+) => {
+  const released = Deferred.makeUnsafe<void>();
+  const until = Deferred.await(released);
+
+  connection.committed.set(commandId, { entity: entity.entityName, kept, released: until });
+
+  for (const subset of connection.ready(entity.entityName)) subset.keep(kept, commandId, until);
+
+  const confirmed = Effect.gen(function* () {
+    // No feed listens yet: only the settle timeout ends what the call keeps.
+    if (!waiter) {
+      return yield* Effect.sleep(connection.settleTimeout).pipe(
+        Effect.provideService(waitKind, "settle"),
+      );
+    }
+
+    // A deferred change can only be confirmed by its delivery.
+    if (!entity.rows.deferred) {
+      const peek = withEndpointFiber(
+        connection.peek(entity.feed.streamName, {
+          atLeast: { stream: receipt.stream, version: receipt.version },
+        }),
+        (latest) => Effect.map(latest, (entry) => waiter.passed(cursorOf(entry))),
+      );
+
+      yield* Effect.forkScoped(Effect.ignoreCause(peek));
+    }
+
+    yield* waiter.confirmed.pipe(
+      Effect.timeoutOption(connection.settleTimeout),
+      Effect.provideService(waitKind, "settle"),
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.ensuring(
+      Effect.sync(() => {
+        waiter?.cancel();
+        connection.committed.delete(commandId);
+        Deferred.doneUnsafe(released, Exit.void);
+      }),
+    ),
+  );
+
+  connection.fork(confirmed);
+};
+
+/**
  * Sends one call with `commandId` and settles once the feed delivered its change, the feed
  * passed the stream's cursor after it (a change the feed does not carry), or the timeout.
  */
@@ -285,6 +377,8 @@ export const persist = <A>(
       const entity = Option.getOrUndefined(edit.entity);
       const feed = entity && connection.feeds.get(entity.feed.streamName);
       const waiter = feed?.active && feed.settle(commandId);
+      // Set once a call settled at its commit hands its waiter on to `keepCommitted`.
+      let kept = false;
 
       return yield* Effect.gen(function* () {
         const answer = yield* connection.awaitReply(
@@ -317,6 +411,23 @@ export const persist = <A>(
           const pending = feed.shown.filter((subset) => !waiter.reached(subset.entity.entityName));
 
           showReplied(connection, pending, command, call, receipt, replied.value, commandId);
+
+          return Option.some(settled.Committed(receipt));
+        }
+
+        const started = connection.unsettled.get(commandId);
+
+        // Settled at its commit: its rows stay shown while the feed catches up.
+        if (connection.live && connection.settleAt === "commit" && started) {
+          kept = true;
+          keepCommitted(
+            connection,
+            entity,
+            waiter || undefined,
+            receipt,
+            started.kept(),
+            commandId,
+          );
 
           return Option.some(settled.Committed(receipt));
         }
@@ -360,7 +471,7 @@ export const persist = <A>(
         Effect.scoped,
         Effect.ensuring(
           Effect.sync(() => {
-            if (waiter) waiter.cancel();
+            if (waiter && !kept) waiter.cancel();
           }),
         ),
       );
@@ -661,6 +772,7 @@ const start = <A, E extends TaggedFailure>(
     connection.unsettled.set(transaction.id, {
       entity: entity.entityName,
       show: (subset) => show(connection, db, edit, call, transaction, subset),
+      kept: () => keptOf(transaction, edit, call),
     }),
   );
 

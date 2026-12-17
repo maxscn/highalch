@@ -19,7 +19,7 @@ import {
 } from "effect";
 import { clientClosedMessage, Defect, type TaggedFailure } from "./state";
 import type { Subscription } from "./feed";
-import type { Subset } from "./subset";
+import type { Kept, Subset } from "./subset";
 import type { Answer, Input } from "./values";
 
 /** The DbClient dependency under which the Domain connection is kept. */
@@ -57,6 +57,14 @@ export type Settings = {
   readonly retry?: Retry;
   /** Milliseconds to wait for feed confirmation or, at close, an outstanding reply (default 10 000). */
   readonly settleTimeout?: number;
+  /**
+   * When a call settles (default `"feed"`). `"feed"`: once the feed delivered its change, so its
+   * read models hold it. `"commit"`: at the server's reply, as Domain commits it; the rows its
+   * optimistic edit left stay shown, as committed rows, until the feed confirms the call or the
+   * settle timeout passes, and the subsets showing them then ask their query again. A live client
+   * only: one that does not follow its feeds settles as `"feed"` does.
+   */
+  readonly settle?: "feed" | "commit";
   /** Milliseconds a subset waits before reloading after a feed change or a reload call (default 50). */
   readonly reloadDelay?: number;
   /** Milliseconds an unobserved subset collection is kept (TanStack DB's `gcTime`). */
@@ -206,6 +214,7 @@ export class Connection {
   readonly live: boolean;
   readonly retry: Retry;
   readonly settleTimeout: number;
+  readonly settleAt: "feed" | "commit";
   readonly reloadDelay: number;
   readonly gcTime: number | undefined;
   readonly clock: Clock.Clock;
@@ -236,7 +245,20 @@ export class Connection {
    */
   readonly unsettled = new Map<
     string,
-    { readonly entity: string; readonly show: (subset: Subset) => void }
+    {
+      readonly entity: string;
+      readonly show: (subset: Subset) => void;
+      /** The rows the call's optimistic edit left: what it keeps showing once committed. */
+      readonly kept: () => Kept;
+    }
+  >();
+  /**
+   * Calls settled at their commit (`settle: "commit"`) whose change the feed has not confirmed yet,
+   * by `commandId`: a subset of their entity shows their rows until `released`.
+   */
+  readonly committed = new Map<
+    string,
+    { readonly entity: string; readonly kept: Kept; readonly released: Effect.Effect<void> }
   >();
 
   constructor(
@@ -248,6 +270,7 @@ export class Connection {
     this.live = settings.live ?? true;
     this.retry = settings.retry ?? transient;
     this.settleTimeout = settings.settleTimeout ?? 10_000;
+    this.settleAt = settings.settle ?? "feed";
     this.reloadDelay = settings.reloadDelay ?? 50;
     this.gcTime = settings.gcTime;
     this.context = settings.context;
@@ -391,10 +414,17 @@ export class Connection {
     };
   };
 
-  /** A subset turned ready: it shows the calls still unsettled, then those a queue restored. */
+  /**
+   * A subset turned ready: it shows the calls still unsettled, the committed calls the feed has not
+   * confirmed, then those a queue restored.
+   */
   arrived = (subset: Subset) => {
     for (const call of this.unsettled.values())
       if (call.entity === subset.entity.entityName) call.show(subset);
+
+    for (const [commandId, call] of this.committed)
+      if (call.entity === subset.entity.entityName)
+        subset.keep(call.kept, commandId, call.released);
 
     Option.map(this.queue, (queue) => queue.arrived(subset));
   };
