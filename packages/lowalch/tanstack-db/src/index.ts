@@ -72,6 +72,7 @@ export type {
   ErrorOf,
   InputOf,
   Paced,
+  Receipt,
   ReplyOf,
   Settled,
 } from "./command";

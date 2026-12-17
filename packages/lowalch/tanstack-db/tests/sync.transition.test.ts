@@ -3178,3 +3178,79 @@ describe("f(ready subsets, command replying with its events)", () => {
     expect(one.get("n1")?.title).toBe("Ada 3");
   });
 });
+
+describe("f(ready subsets, command answered before it settles)", () => {
+  const bobInB2 = { NoteId: "n9", account: "acc-1", BookId: "b2", title: "Bob" };
+
+  it("f(feed silent, create, receipt) → Receipt at the reply, while the call still settles", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 60_000 });
+    const { list } = subsets(db);
+
+    await ready(list);
+    server.wire.mute(true);
+
+    const outcome = await notes.create.with({ client: db }).receipt(bobInB2);
+
+    expect(outcome).toMatchObject({ _tag: "Receipt", version: 1 });
+    expect(list.get("n9")?.title).toBe("Bob");
+    expect(connectionOf(db).unsettled.size).toBe(1);
+
+    server.wire.mute(false);
+  });
+
+  it("f(missing note, rename, receipt) → the original rejection, as result gives it", async () => {
+    const server = await open();
+    const db = account(server, "acc-1", cleanup);
+
+    const outcome = await notes.rename.with({ client: db }).receipt({ NoteId: "nx", title: "X" });
+
+    expect(Predicate.isTagged(outcome, "NoteMissing")).toBe(true);
+    expect(connectionOf(db).unsettled.size).toBe(0);
+  });
+
+  it("f(read model lagging, feed silent, create answered, its row's subset loads) → the subset shows the pending row, and keeps it once the stored row answers", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 300 });
+    const { list } = subsets(db);
+
+    await ready(list);
+
+    const release = server.lag();
+
+    server.wire.mute(true);
+
+    expect(await notes.create.with({ client: db }).receipt(bobInB2)).toMatchObject({
+      _tag: "Receipt",
+    });
+
+    const opened = observe<Note>(db, notes.get({ NoteId: "n9" }), cleanup);
+    // Whether the row shows after each change batch, as a render reads it.
+    const shows: Array<boolean> = [];
+
+    opened.subscribeChanges(() => shows.push(opened.has("n9")));
+
+    await ready(opened);
+
+    expect(server.store.notes.has("n9")).toBe(false);
+    expect(opened.get("n9")?.title).toBe("Bob");
+
+    release();
+    await server.indexed((stored) => stored.has("n9"));
+    await until(() => connectionOf(db).unsettled.size === 0, "settled");
+    await tick(50);
+
+    expect(opened.get("n9")?.title).toBe("Bob");
+    // From the batch that first showed it (the load's first, empty batch precedes it), it never left.
+    expect(shows.indexOf(true)).toBeGreaterThanOrEqual(0);
+    expect(shows.slice(shows.indexOf(true)).every(Boolean)).toBe(true);
+
+    server.wire.mute(false);
+  });
+});

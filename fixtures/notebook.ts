@@ -321,6 +321,8 @@ export class NoteStore extends Context.Service<
     readonly crash: Set<string>;
     /** Held before every query answers (e.g. to race a write against a load). */
     gate: Effect.Effect<void>;
+    /** Held before the `NoteIndex` projection applies a batch (a read model lagging the feed). */
+    index: Effect.Effect<void>;
     /** Every query asked, by name. */
     readonly asked: Array<string>;
   }
@@ -337,11 +339,15 @@ const NoteIndexLive = NoteIndex.toLayer(
     const store = yield* NoteStore;
 
     return (batch) =>
-      Effect.sync(() => {
-        for (const { event } of batch)
-          if (Predicate.isTagged(event, "NoteDeleted")) store.notes.delete(event.NoteId);
-          else store.notes.set(event.note.NoteId, event.note);
-      });
+      Effect.suspend(() => store.index).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            for (const { event } of batch)
+              if (Predicate.isTagged(event, "NoteDeleted")) store.notes.delete(event.NoteId);
+              else store.notes.set(event.note.NoteId, event.note);
+          }),
+        ),
+      );
   }),
 );
 
@@ -741,6 +747,7 @@ export const emptyStore = () =>
     refuse: new Set(),
     crash: new Set(),
     gate: Effect.void,
+    index: Effect.void,
     asked: [],
   });
 
@@ -837,6 +844,18 @@ export const host = async (options: { readonly history?: ReadonlyArray<Seed> } =
     };
   };
 
+  /** Holds the `NoteIndex` projection (queries answer without new notes) until released. */
+  const lag = () => {
+    const gate = Effect.runSync(Deferred.make<void>());
+
+    store.index = Deferred.await(gate);
+
+    return () => {
+      store.index = Effect.void;
+      Effect.runSync(Deferred.succeed(gate, undefined));
+    };
+  };
+
   /** Sends a command directly, as another user would. */
   const send = <A, E>(effect: (client: Client) => Effect.Effect<A, E>) =>
     Effect.runPromise(effect(api));
@@ -856,6 +875,7 @@ export const host = async (options: { readonly history?: ReadonlyArray<Seed> } =
     store,
     wire,
     hold,
+    lag,
     indexed: (check: (notes: Map<string, Note>) => boolean) => waitFor(store, check),
     send,
     entries,
