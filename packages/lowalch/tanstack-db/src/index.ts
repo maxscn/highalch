@@ -62,7 +62,7 @@ export type {
   Subsets,
 } from "./declare";
 
-export { created, createdKey } from "./command";
+export { created, createdKey, receipt } from "./command";
 
 export type {
   Call,

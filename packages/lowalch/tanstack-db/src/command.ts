@@ -115,6 +115,28 @@ export type Receipt<A> = {
   readonly version: number;
 };
 
+/** The receipt of each call started on a client, by its transaction. */
+const receipts = new WeakMap<Transaction, Effect.Effect<Receipt<unknown>, TaggedFailure>>();
+
+/**
+ * A call's receipt, by the transaction its command returned: resolved as soon as the server
+ * committed it, and rejected with the original rejection as `when("settled")` is. The call keeps
+ * settling, its optimistic edit showing until then.
+ */
+export const receipt = <A = unknown>(transaction: Transaction): Promise<Receipt<A>> => {
+  const answer = receipts.get(transaction);
+
+  if (!answer) return Promise.reject(new Error("LowAlch: this transaction is not a command call"));
+
+  return Effect.runPromiseExit(answer).then((exit) => {
+    if (Exit.isSuccess(exit))
+      // SAFETY: the caller names the reply of the command that returned the transaction.
+      return exit.value as Receipt<A>;
+
+    throw Cause.squash(exit.cause);
+  });
+};
+
 const receiptOf = <A>(written: {
   readonly reply: A;
   readonly stream: string;
@@ -618,6 +640,8 @@ const start = <A, E extends TaggedFailure>(
     outcome: Deferred.await(outcome),
     receipt: Deferred.await(receipt),
   };
+
+  receipts.set(transaction, result.receipt);
 
   if (!call || connection.closingOrClosed) {
     transaction.rollback({ error: closedClientError() });

@@ -3254,3 +3254,33 @@ describe("f(ready subsets, command answered before it settles)", () => {
     server.wire.mute(false);
   });
 });
+
+describe("f(command call, its transaction's receipt)", () => {
+  it("f(feed silent, create under a chosen id, LowAlch.receipt) → Receipt at the reply; a rejection rejects", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    // Closing waits for the unsettled create: a short timeout settles it Unconfirmed.
+    const db = account(server, "acc-1", cleanup, { settleTimeout: 300 });
+    const { list } = subsets(db);
+
+    await ready(list);
+    server.wire.mute(true);
+
+    const transaction = notes.create.with({ client: db })(
+      { NoteId: "n9", account: "acc-1", BookId: "b2", title: "Bob" },
+      { id: "create-n9" },
+    );
+
+    expect(await LowAlch.receipt(transaction)).toMatchObject({ _tag: "Receipt", version: 1 });
+    expect(transaction.state).not.toBe("completed");
+
+    const missing = notes.rename.with({ client: db })({ NoteId: "nx", title: "X" });
+    const rejected = await LowAlch.receipt(missing).catch((error: unknown) => error);
+
+    expect(Predicate.isTagged(rejected, "NoteMissing")).toBe(true);
+
+    server.wire.mute(false);
+  });
+});
