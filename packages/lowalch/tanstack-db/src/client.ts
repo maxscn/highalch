@@ -260,6 +260,11 @@ export class Connection {
     string,
     { readonly entity: string; readonly kept: Kept; readonly released: Effect.Effect<void> }
   >();
+  /**
+   * Commands this client sent in the last six settle timeouts, by `commandId`: the feed's entries
+   * of one are this client's own change, which its subsets keep over answers until one holds it.
+   */
+  readonly sent = new Set<string>();
 
   constructor(
     settings: Settings,
@@ -287,6 +292,17 @@ export class Connection {
     });
 
   openScope = () => Scope.forkUnsafe(this.scopeOfRun);
+
+  /** Records a command as this client's own while the feed and the read models catch up. */
+  sending = (commandId: string) => {
+    this.sent.add(commandId);
+    this.fork(
+      Effect.sleep(this.settleTimeout * 6).pipe(
+        Effect.andThen(Effect.sync(() => this.sent.delete(commandId))),
+        Effect.provideService(waitKind, "settle"),
+      ),
+    );
+  };
 
   /** Race the reply without making the transaction worker join an abandoned endpoint. */
   awaitReply = <A, E>(reply: Effect.Effect<A, E>) =>

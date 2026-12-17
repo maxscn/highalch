@@ -381,6 +381,8 @@ export const persist = <A>(
       const entity = Option.getOrUndefined(edit.entity);
       const feed = entity && connection.feeds.get(entity.feed.streamName);
       const waiter = feed?.active && feed.settle(commandId);
+
+      connection.sending(commandId);
       // Set once a call settled at its commit hands its waiter on to `keepCommitted`.
       let kept = false;
 
