@@ -3494,3 +3494,100 @@ describe("f(command call, its transaction's receipt)", () => {
     server.wire.mute(false);
   });
 });
+
+describe.each(["feed", "commit"] as const)(
+  "f(own write, read model lagging the feed) (settle: %s)",
+  (settle) => {
+    /** A client whose page corrections end long before the read model catches up. */
+    const lagging = (server: Host) =>
+      account(server, "acc-1", cleanup, { settle, settleTimeout: 100, reloadDelay: 10 });
+
+    const page = (db: DbClient) =>
+      observe<Note>(db, notes.page({ account: "acc-1", Offset: 0, Limit: 3 }), cleanup);
+
+    it("f(page, rename, corrections end and a reload, all answered stale) → the rename never reverts; the caught-up answer ends the hold", async () => {
+      const server = await open();
+
+      await seed(server, ada, bob, cyd);
+
+      const db = lagging(server);
+      const shown = page(db);
+
+      await ready(shown);
+
+      const seen = history(shown, "n1", (note) => note.title);
+      const caughtUp = server.lag();
+
+      const outcome = await notes.rename
+        .with({ client: db })
+        .result({ NoteId: "n1", title: "Ada 2" });
+
+      expect(Predicate.isTagged(outcome, "Committed")).toBe(true);
+
+      // The feed's entry re-asks the page; every correction and an explicit reload answer "Ada".
+      await tick(300);
+      LowAlch.reload(db, NoteRows);
+      await tick(50);
+
+      expect(shown.get("n1")?.title).toBe("Ada 2");
+      expect(seen.slice(seen.indexOf("Ada 2"))).not.toContain("Ada");
+
+      caughtUp();
+      await server.indexed((stored) => stored.get("n1")?.title === "Ada 2");
+      LowAlch.reload(db, NoteRows);
+      await tick(50);
+
+      // The hold ended: another client's later rename shows.
+      await server.send((client) => client.RenameNote({ NoteId: "n1", title: "Ada 3" }));
+      await until(() => shown.get("n1")?.title === "Ada 3", "another client's rename");
+    });
+
+    it("f(page, remove, answered stale) → the row never comes back", async () => {
+      const server = await open();
+
+      await seed(server, ada, bob, cyd);
+
+      const db = lagging(server);
+      const shown = page(db);
+
+      await ready(shown);
+
+      const seen = history(shown, "n1", (note) => note.title);
+      const caughtUp = server.lag();
+
+      await notes.remove.with({ client: db }).result({ NoteId: "n1" });
+      await tick(300);
+      LowAlch.reload(db, NoteRows);
+      await tick(50);
+
+      expect(shown.has("n1")).toBe(false);
+      expect(seen).not.toContain("Ada");
+
+      caughtUp();
+    });
+
+    it("f(book, rename, answered stale) → the rename never reverts", async () => {
+      const server = await open();
+
+      await seed(server, ada, cyd);
+
+      const db = lagging(server);
+      const book = observe<Note>(db, notes.byBook({ BookId: "b1" }), cleanup);
+
+      await ready(book);
+
+      const seen = history(book, "n1", (note) => note.title);
+      const caughtUp = server.lag();
+
+      await notes.rename.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
+      await tick(300);
+      LowAlch.reload(db, NoteRows);
+      await tick(50);
+
+      expect(book.get("n1")?.title).toBe("Ada 2");
+      expect(seen.slice(seen.indexOf("Ada 2"))).not.toContain("Ada");
+
+      caughtUp();
+    });
+  },
+);

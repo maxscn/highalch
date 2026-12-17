@@ -713,6 +713,15 @@ briefly hold more rows than its limit. With the default `reloadDelay` of 50 ms t
 wait 100, 200 and 400 ms, about 750 ms in all plus the time each query takes, and further feed
 entries extend it.
 
+This client's own writes outlast a read model that lags the feed. Once the feed delivers a change of
+a command this client sent, every subset that shows the row keeps the change over its answers,
+explicit reloads included, until an answer holds the same row or omits a removed one. Then the
+answer shows again. A rule-decided subset keeps the change even if an answer leaves the row out. A
+query-decided subset keeps it only while the answer still shows an older version of the row. If the
+answer leaves the row out, that answer wins once the corrections end, since the row may have moved
+out of the subset. The change is kept for at most six settle timeouts, after which the subset asks
+again. Other clients' changes follow the correction rules above.
+
 `reloadDelay` coalesces feed changes and explicit reloads into one request. Each subset can have
 one query in flight and one waiting. A debounced feed change or explicit reload can preempt a
 retry backoff. A ready subset writes each accepted answer in one snapshot transaction and

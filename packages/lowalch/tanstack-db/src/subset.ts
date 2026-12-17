@@ -5,6 +5,7 @@ import {
   Clock,
   Deferred,
   Effect,
+  Equal,
   Exit,
   type Fiber,
   Option,
@@ -102,10 +103,12 @@ export class Subset {
       readonly entry: Delivered;
       dropped: boolean;
       /**
-       * A committed call's created row, released before an answer held it: kept over answers
-       * that leave it out (a read model still catching up) until one holds it.
+       * Kept over answers (a read model still catching up) until one holds it: a committed call's
+       * created row, released before an answer held it, or this client's own change the feed
+       * delivered (`delivered`), which the answer must hold as the feed did.
        */
       awaiting: boolean;
+      readonly delivered?: boolean;
     }
   >();
   private deliveries = 0;
@@ -256,6 +259,8 @@ export class Subset {
    * row is older than the row unless its command is the one that confirmed it, which ends the hold.
    */
   receive = (entries: ReadonlyArray<Delivered>) => {
+    // Rows a hold showed until these entries: shown, though perhaps not in the synced rows.
+    const ended = new Set<string>();
     const delivered = entries.filter(({ commandId, change }) => {
       const key = this.changed(change);
       const hold = this.held.get(key);
@@ -269,6 +274,7 @@ export class Subset {
       }
 
       this.held.delete(key);
+      ended.add(key);
 
       return true;
     });
@@ -284,8 +290,47 @@ export class Subset {
 
     if (!this.ready) return;
 
+    const own = delivered.filter(({ commandId }) => this.connection.sent.has(commandId));
+    const shown = new Set(
+      own
+        .map(({ change }) => this.changed(change))
+        .filter((key) => ended.has(key) || this.synced.has(key)),
+    );
+
     this.patch(delivered);
+
+    // This client's own changes to rows it shows stay over answers that do not hold them yet.
+    for (const entry of own) {
+      const key = this.changed(entry.change);
+
+      if (shown.has(key) || this.synced.has(key)) this.await(entry);
+    }
   };
+
+  /**
+   * Keeps an own change the feed delivered over every answer until one holds it, or six settle
+   * timeouts passed; then the answer shows.
+   */
+  private await(entry: Delivered) {
+    const key = this.changed(entry.change);
+    const hold = { entry, dropped: false, awaiting: true, delivered: true };
+
+    this.held.set(key, hold);
+    this.connection.fork(
+      Effect.sleep(this.connection.settleTimeout * 6).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (this.held.get(key) !== hold) return;
+
+            this.held.delete(key);
+            this.schedule();
+          }),
+        ),
+        Effect.provideService(waitKind, "settle"),
+      ),
+      this.scope,
+    );
+  }
 
   /** The key of the row a change touches. */
   private changed(change: Rows.Change<Row>) {
@@ -644,13 +689,16 @@ export class Subset {
       rowsOf(this.spec.query, result, this.spec.select).map((row) => [this.keyOf(row), row]),
     );
 
+    // What the read model answered, before the feed's changes are laid over it.
+    const answer = new Map(rows);
+
     if (!this.byQuery) {
       settle(
         rows,
         changes.filter(({ seq }) => seq > cursor),
         this,
       );
-      this.write(rows);
+      this.write(rows, answer);
       return;
     }
 
@@ -661,19 +709,39 @@ export class Subset {
     } else if (this.corrections === 3 || (!patched && !overtaken)) {
       this.triggers = [];
       this.corrections = 0;
-      this.write(rows);
+      this.write(rows, answer, true);
       return;
     }
 
-    this.write(patched ?? rows);
+    this.write(patched ?? rows, answer);
   }
 
-  /** Replaces the synced rows with a fresh answer, over which held rows show, in one sync transaction. */
-  private write(rows: Map<string, Row>) {
+  /**
+   * Replaces the synced rows with a fresh answer, over which held rows show, in one sync
+   * transaction. `answer` is what the read model answered; `final`, that no correction follows.
+   */
+  private write(rows: Map<string, Row>, answer: ReadonlyMap<string, Row> = rows, final = false) {
     const { begin, write, commit, markReady, reportHealthy } = this.params;
 
-    // A created row the answer holds is the server's now.
-    for (const [key, hold] of this.held) if (hold.awaiting && rows.has(key)) this.held.delete(key);
+    // A created row the answer holds is the server's now, as is an own change it holds as the feed did.
+    for (const [key, hold] of this.held) {
+      if (!hold.awaiting) continue;
+
+      if (!hold.delivered) {
+        if (answer.has(key)) this.held.delete(key);
+
+        continue;
+      }
+
+      const change = hold.entry.change;
+
+      if (Rows.isRemoved(change)) {
+        if (!answer.has(key)) this.held.delete(key);
+      } else if (Equal.equals(answer.get(key), change.row)) this.held.delete(key);
+      // A query-decided answer without the row: it moved out, or the read model lags. The
+      // answer wins once the corrections end, as it does for every change.
+      else if (final && this.byQuery && !answer.has(key)) this.held.delete(key);
+    }
 
     apply(
       rows,
