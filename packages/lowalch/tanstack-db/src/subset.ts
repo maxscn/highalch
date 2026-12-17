@@ -614,6 +614,25 @@ export class Subset {
 
         reason = undefined;
         const error = result.failure;
+
+        // The read models have not applied this client's writes in time: no error, the rows stay
+        // (held), and the query asks again after a settle timeout or the next request.
+        if (Predicate.isTagged(error, "ConsistencyTimeout")) {
+          const requested = yield* Effect.raceFirst(
+            Effect.as(this.next, true),
+            Effect.as(
+              Effect.sleep(this.connection.settleTimeout).pipe(
+                Effect.provideService(waitKind, "settle"),
+              ),
+              false,
+            ),
+          );
+
+          if (requested) reason = this.clearRequest();
+
+          continue;
+        }
+
         const now = yield* Clock.currentTimeMillis;
         const [, duration] = yield* Pull.catchDone(step(now, error), () => Effect.fail(error));
 
@@ -654,7 +673,7 @@ export class Subset {
       }
 
       const deliveries = this.deliveries;
-      const result = yield* this.connection.query(query.queryName, input, page);
+      const result = yield* this.connection.ask(query, input, page);
 
       if (this.feed) yield* this.feed.ready;
 

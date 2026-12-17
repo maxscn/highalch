@@ -23,6 +23,7 @@ import {
   RequestNote,
   RetitleNote,
   TouchNote,
+  WaitingNotes,
 } from "./notebook";
 
 /**
@@ -36,6 +37,7 @@ export const notes = LowAlch.collection(NoteRows, {
     byBook: LowAlch.read(NotesByBook).where((row, input) => row.BookId === input.BookId),
     cursor: NotesByCursor,
     page: LowAlch.read(NotesByTitle).rows((answer) => answer.Items),
+    waiting: LowAlch.read(WaitingNotes).rows((answer) => answer.Items),
   },
   commands: {
     // The key is the input's `NoteId`, else a fresh client-generated id sent as its `NoteId`.

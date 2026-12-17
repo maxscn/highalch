@@ -3591,3 +3591,106 @@ describe.each(["feed", "commit"] as const)(
     });
   },
 );
+
+describe("f(own write, query waiting for its read model)", () => {
+  /** A client whose page corrections end long before the read model catches up. */
+  const lagging = (server: Host) =>
+    account(server, "acc-1", cleanup, { settleTimeout: 100, reloadDelay: 10 });
+
+  const waiting = (db: DbClient) =>
+    observe<Note>(db, notes.waiting({ account: "acc-1", Offset: 0, Limit: 10 }), cleanup);
+
+  it("f(page waiting for NoteIndex, create while it lags) → no stale answer drops the row; the caught-up answer holds it", async () => {
+    const server = await open();
+
+    await seed(server, ada, bob);
+
+    const db = lagging(server);
+    const page = waiting(db);
+
+    await ready(page);
+
+    const caughtUp = server.lag();
+    const created = notes.create.with({ client: db })(cyd);
+    // How the row shows after each batch (a snapshot rewrites a local row as delete and insert).
+    const seen: Array<string> = [];
+
+    page.subscribeChanges((changes) => {
+      if (changes.some((change) => change.key === cyd.NoteId))
+        seen.push(page.get(cyd.NoteId)?.title ?? "-");
+    });
+
+    await created.when("settled");
+    // Without the client's commit as `atLeast`, the corrections' stale answers would drop it.
+    await tick(300);
+
+    expect(page.get(cyd.NoteId)?.title).toBe("Cyd");
+    expect(seen).not.toContain("-");
+
+    caughtUp();
+    await until(
+      () => server.store.asked.filter((name) => name === "WaitingNotes").length > 1,
+      "the held query answers",
+    );
+    await tick(50);
+
+    expect(titles(page)).toEqual(["n1:Ada", "n2:Bob", "n3:Cyd"]);
+    expect(seen).not.toContain("-");
+  });
+
+  it("f(page waiting for NoteIndex, rename, the read model times out) → the row stays, no error; the next answer holds it", async () => {
+    const server = await open();
+
+    await seed(server, ada, bob);
+
+    const db = lagging(server);
+    const page = waiting(db);
+
+    await ready(page);
+    server.store.timeOut.add("WaitingNotes");
+
+    await notes.rename.with({ client: db }).result({ NoteId: "n1", title: "Ada 2" });
+    LowAlch.reload(db, NoteRows);
+    await tick(80);
+
+    expect(page.get("n1")?.title).toBe("Ada 2");
+    expect(page.health.error).toBeNull();
+
+    const asked = server.store.asked.filter((name) => name === "WaitingNotes").length;
+
+    server.store.timeOut.delete("WaitingNotes");
+    await until(
+      () => server.store.asked.filter((name) => name === "WaitingNotes").length > asked,
+      "asked again after the timeout",
+    );
+    await tick(30);
+
+    expect(page.get("n1")?.title).toBe("Ada 2");
+    expect(page.health.error).toBeNull();
+  });
+
+  it("f(page waiting for NoteIndex, another client's rename while it lags) → asked without waiting, as before", async () => {
+    const server = await open();
+
+    await seed(server, ada, bob);
+
+    const db = lagging(server);
+    const page = waiting(db);
+
+    await ready(page);
+
+    const caughtUp = server.lag();
+    const asked = server.store.asked.filter((name) => name === "WaitingNotes").length;
+
+    await server.send((client) => client.RenameNote({ NoteId: "n1", title: "Ada 2" }));
+    await until(() => page.get("n1")?.title === "Ada 2", "the feed's rename");
+
+    // This client wrote nothing: its re-asks answer at once from the lagging read model.
+    await until(
+      () => server.store.asked.filter((name) => name === "WaitingNotes").length >= asked + 2,
+      "re-asks answered while lagging",
+    );
+
+    caughtUp();
+  });
+});
