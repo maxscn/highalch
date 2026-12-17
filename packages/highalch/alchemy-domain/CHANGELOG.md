@@ -1,5 +1,16 @@
 # @highalch/alchemy-domain
 
+## 0.0.15
+
+### Patch Changes
+
+- 4ab0199: With `settle: "commit"`, a call whose change the feed delivered before its reply no longer keeps its optimistic row over the feed's row. `Alchemy.noFlickerBack` accepts a commit-settling client's own row shown as saved until the feed's row arrives, and flags it if it shows again after that.
+- Updated dependencies [4ab0199]
+  - @lowalch/tanstack-db@0.0.15
+  - @highalch/story@0.0.15
+  - @highalch/tanstack-db@0.0.15
+  - @highalch/tanstack-offline@0.0.15
+
 ## 0.0.14
 
 ### Patch Changes
