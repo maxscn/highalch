@@ -1,5 +1,15 @@
 # @highalch/alchemy-domain
 
+## 0.0.18
+
+### Patch Changes
+
+- Updated dependencies [80d60e6]
+  - @lowalch/tanstack-db@0.0.18
+  - @highalch/story@0.0.18
+  - @highalch/tanstack-db@0.0.18
+  - @highalch/tanstack-offline@0.0.18
+
 ## 0.0.17
 
 ### Patch Changes
