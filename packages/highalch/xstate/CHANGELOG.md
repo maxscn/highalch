@@ -1,5 +1,13 @@
 # @highalch/xstate
 
+## 0.0.12
+
+### Patch Changes
+
+- Updated dependencies [4f01619]
+  - @lowalch/tanstack-db@0.0.12
+  - @highalch/story@0.0.12
+
 ## 0.0.11
 
 ### Patch Changes
