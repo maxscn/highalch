@@ -322,6 +322,7 @@ const keepCommitted = (
   const until = Deferred.await(released);
 
   connection.committed.set(commandId, { entity: entity.entityName, kept, released: until });
+  connection.recent.kept(entity, commandId, kept, connection.recently);
 
   for (const subset of connection.ready(entity.entityName)) subset.keep(kept, commandId, until);
 

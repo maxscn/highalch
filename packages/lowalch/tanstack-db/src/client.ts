@@ -19,6 +19,8 @@ import {
 } from "effect";
 import { clientClosedMessage, Defect, type TaggedFailure } from "./state";
 import type { Subscription } from "./feed";
+import { Recent, type RecentStorage } from "./recent";
+import * as Rows from "./rows";
 import type { Kept, Subset } from "./subset";
 import type { Answer, Input } from "./values";
 
@@ -76,6 +78,13 @@ export type Settings = {
    * `@lowalch/tanstack-db/offline`. Left out, a call is sent at once and fails with the transport.
    */
   readonly offline?: Offline;
+  /**
+   * Keep this client's recent writes across a reload, e.g. `sessionStorage`: for six settle
+   * timeouts after each commit, its queries still wait for them, the feed's entries of them stay its
+   * own, and the rows its creates left show until an answer holds them. Left out, a reload forgets
+   * them.
+   */
+  readonly recent?: RecentStorage;
 };
 
 /** One command call as a queue stores it: plain data, replayed with the same `commandId`. */
@@ -270,7 +279,13 @@ export class Connection {
    */
   readonly committed = new Map<
     string,
-    { readonly entity: string; readonly kept: Kept; readonly released: Effect.Effect<void> }
+    {
+      readonly entity: string;
+      readonly kept: Kept;
+      readonly released: Effect.Effect<void>;
+      /** Restored after a reload (`recent`): shown only where an answer does not hold it yet. */
+      readonly restored?: boolean;
+    }
   >();
   /**
    * Commands this client sent in the last six settle timeouts, by `commandId`: the feed's entries
@@ -283,6 +298,8 @@ export class Connection {
    * only once those read models hold this client's writes.
    */
   private written: ReadonlyArray<Commit> = [];
+  /** What a reload keeps of the above (`recent`). */
+  readonly recent: Recent;
 
   constructor(
     settings: Settings,
@@ -299,7 +316,48 @@ export class Connection {
     this.context = settings.context;
     this.endpointClock = settings.clock;
     this.clock = settings.clock ?? ambientClock ?? Effect.runSync(Clock.Clock);
+    this.recent = new Recent(
+      Option.fromNullishOr(this.live ? settings.recent : undefined),
+      this.scope,
+      this.clock.currentTimeMillisUnsafe(),
+    );
+
+    for (const { until, ...commit } of this.recent.written) this.remember(commit, until);
+
+    for (const { commandId, until } of this.recent.sent) this.own(commandId, until);
   }
+
+  /** Runs `end` once the clock passed `until`. */
+  private until = (until: number, end: () => void) =>
+    this.fork(
+      Effect.sleep(Math.max(0, until - this.clock.currentTimeMillisUnsafe())).pipe(
+        Effect.andThen(Effect.sync(end)),
+        Effect.provideService(waitKind, "settle"),
+      ),
+    );
+
+  /** Six settle timeouts from now: how long this client's own writes are remembered. */
+  get recently() {
+    return this.clock.currentTimeMillisUnsafe() + this.settleTimeout * 6;
+  }
+
+  private remember = (commit: Commit, until: number) => {
+    this.written = [...this.written.filter((each) => each.stream !== commit.stream), commit].slice(
+      -writtenLimit,
+    );
+    this.until(until, () => {
+      this.written = this.written.filter((each) => each !== commit);
+      this.recent.expire(this.clock.currentTimeMillisUnsafe());
+    });
+  };
+
+  private own = (commandId: string, until: number) => {
+    this.sent.add(commandId);
+    this.until(until, () => {
+      this.sent.delete(commandId);
+      this.recent.expire(this.clock.currentTimeMillisUnsafe());
+    });
+  };
 
   /** Starts an adapter worker from a synchronous TanStack callback. */
   fork = <A, E>(effect: Effect.Effect<A, E>, scope: Scope.Scope = this.scopeOfRun) =>
@@ -318,20 +376,10 @@ export class Connection {
 
       if (prior && prior.version >= commit.version) continue;
 
-      this.written = [
-        ...this.written.filter((each) => each.stream !== commit.stream),
-        commit,
-      ].slice(-writtenLimit);
-      this.fork(
-        Effect.sleep(this.settleTimeout * 6).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              this.written = this.written.filter((each) => each !== commit);
-            }),
-          ),
-          Effect.provideService(waitKind, "settle"),
-        ),
-      );
+      const until = this.recently;
+
+      this.remember(commit, until);
+      this.recent.wrote({ ...commit, until });
     }
   };
 
@@ -353,13 +401,10 @@ export class Connection {
 
   /** Records a command as this client's own while the feed and the read models catch up. */
   sending = (commandId: string) => {
-    this.sent.add(commandId);
-    this.fork(
-      Effect.sleep(this.settleTimeout * 6).pipe(
-        Effect.andThen(Effect.sync(() => this.sent.delete(commandId))),
-        Effect.provideService(waitKind, "settle"),
-      ),
-    );
+    const until = this.recently;
+
+    this.own(commandId, until);
+    this.recent.sending(commandId, until);
   };
 
   /** Race the reply without making the transaction worker join an abandoned endpoint. */
@@ -478,6 +523,8 @@ export class Connection {
   register = (entity: string, subset: Subset) => {
     const known = this.subsets.get(entity) ?? new Set<Subset>();
 
+    if (!this.restored.has(entity)) this.restore(subset.entity);
+
     known.add(subset);
     this.subsets.set(entity, known);
 
@@ -498,9 +545,36 @@ export class Connection {
 
     for (const [commandId, call] of this.committed)
       if (call.entity === subset.entity.entityName)
-        subset.keep(call.kept, commandId, call.released);
+        subset.keep(call.kept, commandId, call.released, call.restored);
 
     Option.map(this.queue, (queue) => queue.arrived(subset));
+  };
+
+  /** The entities whose created rows a reload kept were restored (`recent`). */
+  private readonly restored = new Set<string>();
+
+  /**
+   * Shows the rows this client created before a reload, as committed calls the feed has not
+   * confirmed: in subsets that turn ready, until an answer holds them or their time passed.
+   */
+  private restore = (entity: Rows.Any) => {
+    this.restored.add(entity.entityName);
+
+    for (const { commandId, key, row, until } of this.recent.created(entity)) {
+      if (this.committed.has(commandId)) continue;
+
+      const call = {
+        entity: entity.entityName,
+        kept: { changes: [Rows.upserted(row)], created: new Set([key]) },
+        released: Effect.void,
+        restored: true,
+      };
+
+      this.committed.set(commandId, call);
+      this.until(until, () => {
+        if (this.committed.get(commandId) === call) this.committed.delete(commandId);
+      });
+    }
   };
 
   /** The ready subsets of an entity. */

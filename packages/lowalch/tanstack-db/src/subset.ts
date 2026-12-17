@@ -355,14 +355,19 @@ export class Subset {
   /**
    * Shows the rows a call left as it committed (`settle: "commit"`) and holds them, as `confirm`
    * does, until `released`: the feed confirmed the call or the settle timeout passed. A released
-   * hold the feed did not end asks the query again, whose answer then holds the change.
+   * hold the feed did not end asks the query again, whose answer then holds the change. Rows
+   * `restored` after a reload show only where the answer does not hold them yet.
    */
-  keep = (kept: Kept, commandId: string, released: Effect.Effect<void>) => {
+  keep = (kept: Kept, commandId: string, released: Effect.Effect<void>, restored = false) => {
     if (this.stopping || !this.ready) return;
 
-    const fresh = kept.changes.filter(
-      (change) => this.held.get(this.changed(change))?.entry.commandId !== commandId,
-    );
+    const fresh = kept.changes.filter((change) => {
+      const key = this.changed(change);
+
+      if (restored && this.synced.has(key)) return false;
+
+      return this.held.get(key)?.entry.commandId !== commandId;
+    });
 
     if (fresh.length === 0) return;
 

@@ -3680,6 +3680,100 @@ describe("f(own write, query waiting for its read model)", () => {
     expect(titles(page)).toEqual(["n1:Ada", "n2:Bob", "n3:Cyd"]);
   });
 
+  /** A `sessionStorage` that lives as long as the test: what a reload of the page keeps. */
+  const session = (): NonNullable<LowAlch.Settings["recent"]> => {
+    const items = new Map<string, string>();
+
+    return {
+      getItem: (name) => items.get(name) ?? null,
+      setItem: (name, value) => {
+        items.set(name, value);
+      },
+    };
+  };
+
+  /** Creates `cyd` while NoteIndex lags, reloads, and opens a page waiting for NoteIndex. */
+  const reloaded = async (server: Host, recent: Partial<LowAlch.Settings>) => {
+    await seed(server, ada, bob);
+
+    const options = { settle: "commit", settleTimeout: 2_000, reloadDelay: 10, ...recent } as const;
+    const before = account(server, "acc-1", cleanup, options);
+    const caughtUp = server.lag();
+
+    await notes.create.with({ client: before }).result(cyd);
+    await Effect.runPromise(LowAlch.close(before));
+
+    const page = waiting(account(server, "acc-1", cleanup, options));
+
+    await until(() => page.isReady(), "ready while the read model lags");
+
+    return { page, caughtUp };
+  };
+
+  it("f(create while NoteIndex lags, reload without recent writes, a waiting page opens) → the created row is missing", async () => {
+    const { page } = await reloaded(await open(), {});
+
+    expect(page.has(cyd.NoteId)).toBe(false);
+  });
+
+  it("f(create while NoteIndex lags, reload with recent writes kept, a waiting page opens) → the created row shows at once; the caught-up answer holds it", async () => {
+    const server = await open();
+    const { page, caughtUp } = await reloaded(server, { recent: session() });
+
+    expect(page.get(cyd.NoteId)?.title).toBe("Cyd");
+
+    const asked = server.store.asked.filter((name) => name === "WaitingNotes").length;
+
+    caughtUp();
+    await until(
+      () => server.store.asked.filter((name) => name === "WaitingNotes").length > asked,
+      "the waiting ask answers",
+    );
+    await tick(30);
+
+    expect(titles(page)).toEqual(["n1:Ada", "n2:Bob", "n3:Cyd"]);
+  });
+
+  it("f(create, another client renames it, reload with recent writes kept) → the answer's row shows, never the kept one", async () => {
+    const server = await open();
+
+    await seed(server, ada, bob);
+
+    const options = {
+      settle: "commit",
+      settleTimeout: 2_000,
+      reloadDelay: 10,
+      recent: session(),
+    } as const;
+    const before = account(server, "acc-1", cleanup, options);
+
+    await notes.create.with({ client: before }).result(cyd);
+    await Effect.runPromise(LowAlch.close(before));
+
+    const other = account(server, "acc-1", cleanup, { settle: "commit" });
+
+    await notes.rename.with({ client: other }).result({ NoteId: cyd.NoteId, title: "Cyd 2" });
+
+    const db = account(server, "acc-1", cleanup, options);
+    const page = observe<Note>(
+      db,
+      notes.waiting({ account: "acc-1", Offset: 0, Limit: 10 }),
+      cleanup,
+    );
+    const seen: Array<string> = [];
+
+    page.subscribeChanges((changes) => {
+      if (changes.some((change) => change.key === cyd.NoteId))
+        seen.push(page.get(cyd.NoteId)?.title ?? "-");
+    });
+
+    await until(() => page.get(cyd.NoteId)?.title === "Cyd 2", "the renamed row");
+    await tick(60);
+
+    expect(page.get(cyd.NoteId)?.title).toBe("Cyd 2");
+    expect(seen).not.toContain("Cyd");
+  });
+
   it("f(page waiting for NoteIndex, rename, the read model times out) → the row stays, no error; the next answer holds it", async () => {
     const server = await open();
 
