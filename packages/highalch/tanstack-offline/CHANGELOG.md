@@ -1,5 +1,12 @@
 # @highalch/tanstack-offline
 
+## 0.0.18
+
+### Patch Changes
+
+- @highalch/story@0.0.18
+  - @highalch/tanstack-db@0.0.18
+
 ## 0.0.17
 
 ### Patch Changes
