@@ -35,8 +35,15 @@ export const isRemoved = changes.$is("Removed");
 
 // ---------------------------------------------------------------- a reply that carries events
 
-/** The `Events` schemas `Events` made: a command whose reply holds one confirms from it. */
-const replies = new WeakSet<Schema.Top>();
+const registry: unique symbol = Symbol.for("@lowalch/tanstack-db/Events");
+
+/**
+ * The `Events` schemas `Events` made: a command whose reply holds one confirms from it. Every copy
+ * of LowAlch in one runtime shares them, since a domain package and the app reading it can
+ * resolve different copies (package-manager peer variants).
+ */
+const shared = globalThis as { [registry]?: WeakSet<Schema.Top> };
+const replies = (shared[registry] ??= new WeakSet<Schema.Top>());
 
 /**
  * A command reply that carries the events the command committed: `reply: LowAlch.Events(...)`,

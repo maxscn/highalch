@@ -261,6 +261,12 @@ describe("f(settle: commit, command) as stories", () => {
           pinned: true,
         }),
       }),
+      retitle: LowAlch.edits(RenameNote, {
+        change: (draft, input) => {
+          draft.title = input.title;
+          draft.pinned = true;
+        },
+      }),
     },
   });
 
@@ -278,6 +284,22 @@ describe("f(settle: commit, command) as stories", () => {
       Story.advance(2_000),
       Story.advance(10),
       Db.then(list, [{ NoteId: "n1" }, { ...cyd, pinned: false, $hasPendingWrites: false }]),
+    );
+  });
+
+  it("f(list ready, create then edit the server fills in) → each call is judged until the next one on the row", async () => {
+    const list = filed.list({ account: "acc-1" });
+
+    await committing.with({ rules: Db.rules })(
+      exist(ada),
+      Db.open(list),
+      Db.when(filed.create, cyd),
+      Db.settled("Committed"),
+      Story.advance(1_000),
+      Db.when(filed.retitle, { NoteId: "n3", title: "Cyd 2" }),
+      Db.settled("Committed"),
+      Story.advance(1_000),
+      Db.then(list, [{ NoteId: "n1" }, { NoteId: "n3", title: "Cyd 2", pinned: false }]),
     );
   });
 
