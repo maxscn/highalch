@@ -439,7 +439,10 @@ customers.addComment({ CustomerId: id, Comment });
   that leave it out until one holds it, or six settle timeouts passed. Use it when an entity's
   rows come from read models that lag the command (a projection into SQL): the UI moves on at the
   commit and the read models catch up behind it. A rejected call rolls back as before. A client
-  that does not follow its feeds (`live: false`) settles as `"feed"` does.
+  that does not follow its feeds (`live: false`) settles as `"feed"` does. So does a create under
+  a provisional key, one its input does not carry in its key field (the server names the row, as
+  an owner system assigning an id does): the client cannot know the row's identity at the commit,
+  so the feed's row replaces the pending one.
 - `command.with({ client?, onCommitted?, onRejected? })` binds a client and default reactions.
 - `command.effect(input)`: an `Effect<Settled, E>` with the typed error channel (state machines,
   tests). `command.result(input)` is a promise of `Committed | Unconfirmed | E` for `match`, to
