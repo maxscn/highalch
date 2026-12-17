@@ -794,7 +794,7 @@ export const query =
 
           const scope = connection.openScope();
           let stopping = false;
-          const ask = connection.query(source.queryName, input, page);
+          const ask = connection.ask(source, input, page);
 
           connection.fork(
             Effect.yieldNow.pipe(

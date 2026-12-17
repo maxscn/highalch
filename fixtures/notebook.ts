@@ -349,6 +349,8 @@ export class NoteStore extends Context.Service<
     readonly refuse: Set<string>;
     /** Query names that die (a defect, not a typed failure) while listed. */
     readonly crash: Set<string>;
+    /** Query names that fail with `ConsistencyTimeout` while listed. */
+    readonly timeOut: Set<string>;
     /** Held before every query answers (e.g. to race a write against a load). */
     gate: Effect.Effect<void>;
     /** Held before the `NoteIndex` projection applies a batch (a read model lagging the feed). */
@@ -441,6 +443,15 @@ export class NotesByTitle extends Domain.Query("NotesByTitle", {
   input: { account: Schema.String, Offset: Schema.Number, Limit: Schema.Number },
   success: Schema.Struct({ Items: Schema.Array(Note) }),
   rejects: [QueryRefused],
+}) {}
+
+/** `NotesByTitle`, answering once `NoteIndex` holds the caller's writes (`atLeast`). */
+export class WaitingNotes extends Domain.Query("WaitingNotes", {
+  input: { account: Schema.String, Offset: Schema.Number, Limit: Schema.Number },
+  success: Schema.Struct({ Items: Schema.Array(Note) }),
+  // Declared so the fixture can answer as the wait would when `timeOut` lists it.
+  rejects: [QueryRefused, Domain.ConsistencyTimeout],
+  waitsFor: [NoteIndex],
 }) {}
 
 export class WrappedNotes extends Domain.Query("WrappedNotes", {
@@ -543,6 +554,27 @@ const titlePage = (name: string) =>
   });
 
 const NotesByTitleLive = NotesByTitle.toLayer(titlePage("NotesByTitle"));
+
+const WaitingNotesLive = WaitingNotes.toLayer(
+  Effect.gen(function* () {
+    const store = yield* NoteStore;
+    const page = yield* titlePage("WaitingNotes");
+
+    return (input: Domain.Query.InputOf<typeof WaitingNotes>) =>
+      Effect.gen(function* () {
+        // As if `NoteIndex` had not reached the caller's writes in time.
+        if (store.timeOut.has("WaitingNotes"))
+          return yield* new Domain.ConsistencyTimeout({
+            view: "NoteIndex",
+            key: input.account,
+            stream: "",
+            version: 0,
+          });
+
+        return yield* page(input);
+      });
+  }),
+);
 const WrappedNotesLive = WrappedNotes.toLayer(titlePage("WrappedNotes"));
 
 const NoteTitlesLive = NoteTitles.toLayer(
@@ -572,6 +604,7 @@ const queries = [
   NoteById,
   NotesByBook,
   NotesByTitle,
+  WaitingNotes,
   WrappedNotes,
   NotesByCursor,
   NoteStats,
@@ -776,6 +809,7 @@ export const emptyStore = () =>
     books: new Map(),
     refuse: new Set(),
     crash: new Set(),
+    timeOut: new Set(),
     gate: Effect.void,
     index: Effect.void,
     asked: [],
@@ -790,6 +824,7 @@ export const notebook = () =>
     NoteByIdLive,
     NotesByBookLive,
     NotesByTitleLive,
+    WaitingNotesLive,
     WrappedNotesLive,
     NotesByCursorLive,
     NoteStatsLive,
@@ -818,6 +853,7 @@ export const host = async (options: { readonly history?: ReadonlyArray<Seed> } =
     NoteByIdLive,
     NotesByBookLive,
     NotesByTitleLive,
+    WaitingNotesLive,
     WrappedNotesLive,
     NotesByCursorLive,
     NoteStatsLive,

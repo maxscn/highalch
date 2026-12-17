@@ -396,6 +396,8 @@ export const persist = <A>(
         if (Option.isNone(answer)) return Option.none<Settled<A>>();
 
         const written = answer.value;
+
+        connection.wrote(written.commits ?? [{ stream: written.stream, version: written.version }]);
         // SAFETY: the command's reply schema decoded the reply.
         const receipt = { ...written, reply: written.reply as A };
 
