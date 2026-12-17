@@ -1,5 +1,16 @@
 # @highalch/alchemy-domain
 
+## 0.0.16
+
+### Patch Changes
+
+- e5467eb: A command replying with `LowAlch.Events(...)` is now recognised when its domain package and the app's client resolve different copies of `@lowalch/tanstack-db` (package-manager peer variants). Before, such a call silently fell back to settling at the feed, or, with `settle: "commit"`, to keeping its optimistic rows. `Alchemy.noFlickerBack` judges each command only until the next command on the same row starts.
+- Updated dependencies [e5467eb]
+  - @lowalch/tanstack-db@0.0.16
+  - @highalch/story@0.0.16
+  - @highalch/tanstack-db@0.0.16
+  - @highalch/tanstack-offline@0.0.16
+
 ## 0.0.15
 
 ### Patch Changes
