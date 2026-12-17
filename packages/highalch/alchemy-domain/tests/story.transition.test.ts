@@ -227,6 +227,27 @@ describe("f(ready subsets, command) as stories", () => {
   });
 });
 
+describe("f(settle: commit, command) as stories", () => {
+  const committing = Story.make(
+    Alchemy.memory({ api: NotesApi, layer: notebook, services: store }, { settle: "commit" }),
+    { scope: "acc-1" },
+  );
+
+  it("f(ready, feed silent, rename) → Committed at the reply: saved at once, never back", async () => {
+    await committing.with({ rules: Db.rules })(
+      exist(ada),
+      Db.open(one),
+      Story.mute(),
+      Db.when(notes.rename, { NoteId: "n1", title: "Ada 2" }),
+      Db.settled("Committed"),
+      Db.then(one, [{ title: "Ada 2", $hasPendingWrites: false }]),
+      Story.advance(2_000),
+      Story.advance(10),
+      Db.then(one, [{ title: "Ada 2", $hasPendingWrites: false }]),
+    );
+  });
+});
+
 describe("f(subsets, load) as stories", () => {
   it("f(load in flight, writes race the query) → every write applied once, nothing missed", async () => {
     await story.with({ rules: Db.rules })(
