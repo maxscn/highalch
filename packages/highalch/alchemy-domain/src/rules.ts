@@ -8,6 +8,7 @@ import {
   type Shown,
 } from "@highalch/tanstack-db/internal";
 import { json } from "@highalch/story/internal";
+import { connectionOf } from "@lowalch/tanstack-db/internal";
 import { entityOf, entries as entriesIn, type Entry } from "./connector";
 
 /** The `seq`s of the feed entries that carried exactly this row of this entity's key. */
@@ -51,7 +52,9 @@ const brief = (shown: Shown) => `${json(shown.row)}${shown.pending ? " (pending)
  * No flicker back: once a source showed a row of the feed at `seq`, it never shows an older one
  * for that key (rows the feed never carried, such as pending ones, are not judged). And once a
  * command's optimistic row showed, the source never shows a row older than the command's own
- * change after it (no "new → old → new" when the command settles).
+ * change after it (no "new → old → new" when the command settles). A client that settles at the
+ * commit may show the command's optimistic row as saved until the feed's row for it arrives, but
+ * never again after.
  */
 export const noFlickerBack: Rule = {
   name: "a row never flickers back",
@@ -117,18 +120,35 @@ export const noFlickerBack: Rule = {
 
         if (anchor < 0) continue;
 
+        // A client that settles at the commit shows the call's own row as saved until the feed's.
+        const keeps =
+          connectionOf(observed.clients.client(observed.scope).db).settleAt === "commit";
+        let optimistic: string | undefined;
+        let confirmed = false;
+
         for (const each of observed.history.slice(anchor)) {
-          if (each.key !== run.key || Option.isNone(each.shown) || each.shown.value.pending)
+          if (each.key !== run.key || Option.isNone(each.shown)) continue;
+
+          if (each.shown.value.pending) {
+            optimistic = json(each.shown.value.row);
+
             continue;
+          }
 
           const seqs = seqsOf(entries, entity, run.key, each.shown.value);
 
-          if (seqs.some((seq) => seq >= own)) continue;
+          if (seqs.some((seq) => seq >= own)) {
+            confirmed = true;
+
+            continue;
+          }
+
+          if (keeps && !confirmed && json(each.shown.value.row) === optimistic) continue;
 
           violations.push(
             `${observed.label} showed ${run.key} as ${brief(each.shown.value)} (${
               seqs.length > 0 ? `seq ${Math.max(...seqs)}` : "a row the feed never carried"
-            }) after ${run.label} showed its change, which the feed carried at seq ${own} (step ${each.step})`,
+            }) after ${run.label} ran, whose change the feed carried at seq ${own} (step ${each.step})`,
           );
           break;
         }

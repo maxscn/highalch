@@ -23,6 +23,7 @@ import {
   NoteCreated,
   NoteLocked,
   NoteRows,
+  Notes,
   NotesApi,
   NoteStore,
   NotesByCursor,
@@ -244,6 +245,55 @@ describe("f(settle: commit, command) as stories", () => {
       Story.advance(2_000),
       Story.advance(10),
       Db.then(one, [{ title: "Ada 2", $hasPendingWrites: false }]),
+    );
+  });
+
+  /** Creates whose optimistic row differs from the server's: the server files every note unpinned. */
+  const filed = LowAlch.collection(NoteRows, {
+    queries: { list: LowAlch.read(Notes).all() },
+    commands: {
+      create: LowAlch.inserts(CreateNote, {
+        row: (input, key) => ({
+          NoteId: key,
+          account: input.account,
+          BookId: input.BookId,
+          title: input.title,
+          pinned: true,
+        }),
+      }),
+    },
+  });
+
+  const cyd = { NoteId: "n3", account: "acc-1", BookId: "b1", title: "Cyd" };
+
+  it("f(list ready, create the server fills in) → its own row shows saved until the feed's, never after", async () => {
+    const list = filed.list({ account: "acc-1" });
+
+    await committing.with({ rules: Db.rules })(
+      exist(ada),
+      Db.open(list),
+      Db.when(filed.create, cyd),
+      Db.settled("Committed"),
+      Db.then(list, [{ NoteId: "n1" }, { ...cyd, pinned: false, $hasPendingWrites: false }]),
+      Story.advance(2_000),
+      Story.advance(10),
+      Db.then(list, [{ NoteId: "n1" }, { ...cyd, pinned: false, $hasPendingWrites: false }]),
+    );
+  });
+
+  it("f(list ready, the feed delivers a create before its reply) → the feed's row stays; the call's row never covers it", async () => {
+    const list = filed.list({ account: "acc-1" });
+
+    await committing.with({ rules: Db.rules })(
+      exist(ada),
+      Db.open(list),
+      Db.when(filed.create, cyd),
+      Story.step("the feed delivers, the reply waits", (world) => world.settle(false)),
+      Db.settled("Committed"),
+      Db.then(list, [{ NoteId: "n1" }, { ...cyd, pinned: false, $hasPendingWrites: false }]),
+      Story.advance(2_000),
+      Story.advance(10),
+      Db.then(list, [{ NoteId: "n1" }, { ...cyd, pinned: false, $hasPendingWrites: false }]),
     );
   });
 });

@@ -429,6 +429,11 @@ export const persist = <A>(
           started &&
           (!edit.inserts || edit.created)
         ) {
+          // The feed beat the reply: its subsets show the server's rows, which the call's own
+          // optimistic rows must not cover again.
+          if (waiter && waiter.reached(entity.entityName))
+            return Option.some(settled.Committed(receipt));
+
           kept = true;
           keepCommitted(
             connection,

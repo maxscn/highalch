@@ -374,7 +374,9 @@ their connector adds (`Db.connected`, each checked at its own moment). With LowA
 
 - `noFlickerBack` ("a row never flickers back"): a source never shows a row of the feed older than
   one it already showed for that key, and once a command's optimistic row showed, never one older
-  than the command's own change (no new → old → new when it settles).
+  than the command's own change (no new → old → new when it settles). A client with
+  `settle: "commit"` may show the command's own row as saved until the feed's row arrives, never
+  after.
 - `subsetsAgree` (at rest): every ready subset of an entity in one client agrees on a shared row.
 - `rejectedRestores`: right after a rejection, each source shows the row it showed before the
   command (or a newer row of the feed), not pending.
