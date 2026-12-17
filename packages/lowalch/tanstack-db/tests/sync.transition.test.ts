@@ -48,6 +48,7 @@ import {
   NotesByTitle,
   WrappedNotes,
   RenameNote,
+  requestedNoteId,
   transport,
   type Book,
   type Note,
@@ -1864,6 +1865,36 @@ describe("f(settle: commit, command)", () => {
 
     expect(list.get("n3")).toMatchObject({ title: "Cyd", $hasPendingWrites: false });
     expect(server.store.asked.length).toBe(asked);
+  });
+
+  it("f(loaded list, create under a provisional key) → settles at the feed: the server's row replaces it, no duplicate", async () => {
+    const server = await open();
+
+    await seed(server, ada);
+
+    const db = committing(server);
+    const list = observe<Note>(db, notes.list({ account: "acc-1" }), cleanup);
+
+    await ready(list);
+
+    const transaction = notes.request.with({ client: db })({
+      RequestId: "r1",
+      account: "acc-1",
+      BookId: "b1",
+      title: "Requested",
+    });
+
+    expect(list.get("pending:r1")).toMatchObject({ title: "Requested", $hasPendingWrites: true });
+
+    await transaction.when("settled");
+
+    // The feed delivered the server's row: the provisional row left with the transaction.
+    expect(list.get(requestedNoteId("r1"))).toMatchObject({
+      title: "Requested",
+      $hasPendingWrites: false,
+    });
+    expect(list.has("pending:r1")).toBe(false);
+    expect(connectionOf(db).committed.size).toBe(0);
   });
 
   it("f(rejected create) → rolled back as before: nothing kept", async () => {

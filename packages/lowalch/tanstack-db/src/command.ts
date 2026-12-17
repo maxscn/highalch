@@ -176,7 +176,11 @@ export type Edit = {
   readonly resolve: (input: Input, known: Option.Option<string>) => CallOf;
   /** Applies the call to the ready subsets; returns how many edits it made. */
   readonly apply: (subsets: ReadonlyArray<Subset>, call: CallOf) => number;
-  /** For `inserts`: the row a call creates, as it shows before the server's arrives. */
+  /**
+   * For `inserts` whose key the server takes (the input carries it in its key field): the row a
+   * call creates, as it shows before the server's arrives. A create under a provisional key has
+   * none, and settles at the feed even with `settle: "commit"`.
+   */
   readonly created?: (call: CallOf) => Row;
   /** For `updates`: the input a paced call sends for a merged row. */
   readonly paced: Option.Option<(row: Entity) => Input>;
@@ -417,8 +421,14 @@ export const persist = <A>(
 
         const started = connection.unsettled.get(commandId);
 
-        // Settled at its commit: its rows stay shown while the feed catches up.
-        if (connection.live && connection.settleAt === "commit" && started) {
+        // Settled at its commit: its rows stay shown while the feed catches up. A create under a
+        // provisional key waits for the feed, which delivers the row under the server's key.
+        if (
+          connection.live &&
+          connection.settleAt === "commit" &&
+          started &&
+          (!edit.inserts || edit.created)
+        ) {
           kept = true;
           keepCommitted(
             connection,

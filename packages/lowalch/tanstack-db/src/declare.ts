@@ -14,6 +14,7 @@ import {
   declare,
   type Command,
   type Created,
+  type CallOf,
   type Edit,
   type InputOf as CommandInput,
   type Paced,
@@ -631,8 +632,12 @@ const editOf = (entity: Rows.Any, spec: CommandSpec<Row>): Edit => {
 
         return { ...call, input: { ...input, [field]: call.key } };
       },
-      // SAFETY: a call's input is this command's input.
-      created: (call) => spec.pending(call.input as never, call.key),
+      // The server creates the row under its key only when the input carries it in its key field:
+      // otherwise the key is provisional (the server names the row), so the call settles at the feed.
+      ...(keyed && {
+        // SAFETY: a call's input is this command's input.
+        created: (call: CallOf) => spec.pending(call.input as never, call.key),
+      }),
       apply: (subsets, call) => {
         // SAFETY: a call's input is this command's input.
         const row = spec.pending(call.input as never, call.key);

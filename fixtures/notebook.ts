@@ -95,6 +95,24 @@ export class DraftNote extends Domain.Command("DraftNote", {
   reply: LowAlch.Events(NoteCreated),
 }) {}
 
+/**
+ * A create whose note the server names: its input carries a request id, not the `NoteId`, which
+ * the aggregate derives (as an owner system assigns a record's identity).
+ */
+export class RequestNote extends Domain.Command("RequestNote", {
+  input: {
+    RequestId: Schema.String,
+    account: Schema.String,
+    BookId: Schema.String,
+    title: Schema.String,
+  },
+  events: [NoteCreated],
+  rejects: [NoteExists],
+}) {}
+
+/** The `NoteId` the server gives a `RequestNote`. */
+export const requestedNoteId = (RequestId: string) => `requested-${RequestId}`;
+
 /** `RenameNote`, replying with its events. */
 export class RetitleNote extends Domain.Command("RetitleNote", {
   input: { NoteId: Schema.String, title: Schema.String },
@@ -160,8 +178,13 @@ export class NoteAggregate extends Domain.Aggregate("Note", {
     DraftNote,
     RetitleNote,
     DiscardNote,
+    RequestNote,
   ],
-  keyOf: (command) => command.NoteId,
+  keyOf: (command) => {
+    if ("RequestId" in command) return requestedNoteId(command.RequestId);
+
+    return command.NoteId;
+  },
   decide: {
     CreateNote: (state, command) => created(state, command),
     RenameNote: (state, command) => renamed(state, command.title),
@@ -172,6 +195,13 @@ export class NoteAggregate extends Domain.Aggregate("Note", {
     DraftNote: (state, command) => created(state, command),
     RetitleNote: (state, command) => renamed(state, command.title),
     DiscardNote: (state) => deleted(state),
+    RequestNote: (state, command) =>
+      created(state, {
+        NoteId: requestedNoteId(command.RequestId),
+        account: command.account,
+        BookId: command.BookId,
+        title: command.title,
+      }),
   },
   evolve: {
     NoteCreated: (_state, event) => ({ note: event.note }),

@@ -20,6 +20,7 @@ import {
   PinNote,
   RenameBook,
   RenameNote,
+  RequestNote,
   RetitleNote,
   TouchNote,
 } from "./notebook";
@@ -59,6 +60,17 @@ export const notes = LowAlch.collection(NoteRows, {
       }),
     }),
     rename: LowAlch.updates(RenameNote),
+    // A create under a provisional key: the server names the note (`requestedNoteId`).
+    request: LowAlch.inserts(RequestNote, {
+      key: (input) => `pending:${input.RequestId}`,
+      row: (input, key) => ({
+        NoteId: key,
+        account: input.account,
+        BookId: input.BookId,
+        title: input.title,
+        pinned: false,
+      }),
+    }),
     // Settle at the reply, which carries the command's events.
     draft: LowAlch.inserts(DraftNote, {
       row: (input, key) => ({
